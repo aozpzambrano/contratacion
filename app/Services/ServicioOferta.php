@@ -5,9 +5,11 @@ namespace App\Services;
 use App\Models\Archivo;
 use App\Models\Proceso;
 use App\Models\Proveedor;
+use App\Models\TipoDocumento;
 use App\Models\User;
 use DomainException;
 use Illuminate\Database\QueryException;
+use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -27,6 +29,8 @@ class ServicioOferta
     public const MAX_ARCHIVOS_POR_OFERTA = 50;
 
     public const EXTENSIONES_OFERTA = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'zip'];
+
+    public const TIPO_NECESIDAD = 'NECESIDAD_CONTRATACION_FINALIZADA';
 
     public function __construct(private readonly ServicioProceso $procesos) {}
 
@@ -73,7 +77,7 @@ class ServicioOferta
      */
     public function decision(Proceso $proceso): ?string
     {
-        if ($proceso->estadoProceso?->codigo !== 'PUBLICADO') {
+        if (! in_array($proceso->estadoProceso?->codigo, ['PUBLICADO', 'EN_DESIGNACION_COMISION'], true)) {
             return null;
         }
 
@@ -93,21 +97,24 @@ class ServicioOferta
     }
 
     /**
-     * @param  array<int, array{identificacion: string, razon_social: string, precios: array<int|string, mixed>, archivos: array<int, array{0: string, 1: string}>}>  $ofertas
+     * @param  array<int, array{identificacion: string, razon_social: string, fecha_entrega: string, precios: array<int|string, mixed>, archivos: array<int, array{0: string, 1: string}>}>  $ofertas
+     *                                                                                                                         fecha_entrega: fecha y hora de entrega de la oferta (Y-m-d H:i[:s]);
      *                                                                                                                         precios: id del item del proceso => precio unitario;
      *                                                                                                                         archivos: lista de [ruta temporal, nombre original] de la oferta del proveedor (obligatorio)
+     * @param  array{0?: string, 1?: string}  $necesidad  PDF de la "Necesidad de Contratacion Finalizada" de la publicacion (obligatorio, tambien con 0 ofertas)
      */
-    public function registrar(Proceso $proceso, User $usuario, array $ofertas): void
+    public function registrar(Proceso $proceso, User $usuario, array $ofertas, array $necesidad = []): void
     {
-        $temporales = collect($ofertas)->flatMap(fn ($o) => array_column((array) ($o['archivos'] ?? []), 0))->filter()->all();
+        $temporales = collect($ofertas)->flatMap(fn ($o) => array_column((array) ($o['archivos'] ?? []), 0))->push($necesidad[0] ?? null)->filter()->all();
 
         try {
-            $this->registrarOfertas($proceso, $usuario, $ofertas);
+            $this->registrarOfertas($proceso, $usuario, $ofertas, $necesidad);
         } catch (Throwable $e) {
             // la carga se revirtio: no quedan archivos temporales ni definitivos huerfanos
             Storage::disk(ServicioDocumento::DISCO)->delete($temporales);
             Storage::disk(ServicioDocumento::DISCO)->delete($this->rutasNuevas);
             $this->rutasNuevas = [];
+            app(ServicioDocumento::class)->descartarRutasNuevas();
 
             throw $e;
         }
@@ -116,7 +123,7 @@ class ServicioOferta
     /** @var array<int, string> archivos definitivos creados en la operacion en curso */
     private array $rutasNuevas = [];
 
-    private function registrarOfertas(Proceso $proceso, User $usuario, array $ofertas): void
+    private function registrarOfertas(Proceso $proceso, User $usuario, array $ofertas, array $necesidad): void
     {
         if (! $this->puedeRegistrar($proceso, $usuario)) {
             throw new DomainException('No puede registrar ofertas en este momento.');
@@ -126,6 +133,12 @@ class ServicioOferta
         if (count($ofertas) > self::MAX_OFERTAS) {
             throw new DomainException('El número de ofertas debe estar entre 0 y '.self::MAX_OFERTAS.'.');
         }
+
+        if (empty($necesidad[0])) {
+            throw new DomainException('Cargue la Necesidad de Contratación Finalizada de la publicación (PDF).');
+        }
+        $tipoNecesidad = TipoDocumento::where('codigo', self::TIPO_NECESIDAD)->where('activo', true)->first()
+            ?? throw new DomainException('El tipo de documento "Necesidad de Contratación Finalizada" no está disponible.');
 
         $items = $proceso->items()->get();
         $vistos = [];
@@ -146,6 +159,9 @@ class ServicioOferta
                 throw new DomainException("Oferta {$n}: ingrese la razón social (máximo 250 caracteres).");
             }
 
+            $entrega = $this->fechaEntrega($n, $o['fecha_entrega'] ?? null);
+            $this->validarRangoEntrega($n, $entrega, $this->publicacionActual($proceso));
+
             $precios = [];
             foreach ($items as $item) {
                 $valor = $o['precios'][$item->id] ?? null;
@@ -156,11 +172,11 @@ class ServicioOferta
             }
             $archivos = $this->validarArchivos($n, (array) ($o['archivos'] ?? []));
 
-            $normalizadas[] = ['identificacion' => $id, 'razon_social' => $razon, 'precios' => $precios, 'archivos' => $archivos];
+            $normalizadas[] = ['identificacion' => $id, 'razon_social' => $razon, 'fecha_entrega' => $entrega, 'precios' => $precios, 'archivos' => $archivos];
         }
 
         try {
-            DB::transaction(function () use ($proceso, $usuario, $normalizadas) {
+            DB::transaction(function () use ($proceso, $usuario, $normalizadas, $necesidad, $tipoNecesidad) {
                 $publicacion = $this->publicacionActual($proceso);
                 $estado = DB::table('estados_oferta')->where('codigo', 'RECIBIDA')->value('id');
 
@@ -174,6 +190,7 @@ class ServicioOferta
                         'proveedor_id' => $proveedor->id,
                         'estado_oferta_id' => $estado,
                         'fecha_presentacion' => DB::raw('now()'),
+                        'fecha_entrega' => $o['fecha_entrega']->toIso8601String(),
                         'creado_por' => $usuario->id,
                     ]);
                     foreach ($o['precios'] as $itemId => $precio) {
@@ -187,7 +204,16 @@ class ServicioOferta
                     }
                 }
 
-                DB::table('publicaciones')->where('id', $publicacion->id)->update(['ofertas_registradas_en' => DB::raw('now()')]);
+                // "Necesidad de Contratacion Finalizada" de la publicacion: PDF legalizado, tambien cuando hay 0 ofertas
+                $documento = app(ServicioDocumento::class)->registrarLegalizadoDirecto(
+                    $proceso, $tipoNecesidad, 'Necesidad de Contratación Finalizada — Publicación N.° '.$publicacion->secuencia,
+                    $necesidad[0], $necesidad[1] ?? basename($necesidad[0]), $usuario, 'registrar_legalizado'
+                );
+
+                DB::table('publicaciones')->where('id', $publicacion->id)->update([
+                    'ofertas_registradas_en' => DB::raw('now()'),
+                    'necesidad_finalizada_documento_id' => $documento->id,
+                ]);
 
                 DB::table('auditoria')->insert([
                     'user_id' => $usuario->id,
@@ -206,6 +232,44 @@ class ServicioOferta
 
             throw new DomainException(preg_match('/ERROR:\s+(.+?)(?:\R|$)/s', $mensaje, $m) ? trim($m[1]) : 'No se pudieron registrar las ofertas.', 0, $e);
         }
+    }
+
+    /** La entrega debe ser mayor o igual a la fecha de publicacion y menor o igual a la fecha limite de la publicacion. */
+    private function validarRangoEntrega(int $n, Carbon $entrega, ?object $publicacion): void
+    {
+        if ($publicacion === null) {
+            return;
+        }
+        $zona = config('app.timezone');
+        $desde = Carbon::parse($publicacion->fecha_publicacion)->setTimezone($zona);
+        $hasta = Carbon::parse($publicacion->fecha_limite)->setTimezone($zona);
+
+        if ($entrega->lt($desde)) {
+            throw new DomainException("Oferta {$n}: la fecha y hora de entrega debe ser mayor o igual a la fecha de publicación (".$desde->format('d/m/Y H:i').').');
+        }
+        if ($entrega->gt($hasta)) {
+            throw new DomainException("Oferta {$n}: la fecha y hora de entrega debe ser menor o igual a la fecha límite (".$hasta->format('d/m/Y H:i').').');
+        }
+    }
+
+    /** Fecha y hora de entrega de la oferta (se digita como la fecha de publicacion: Y-m-d H:i o Y-m-d H:i:s). */
+    private function fechaEntrega(int $n, mixed $valor): Carbon
+    {
+        $texto = trim((string) $valor);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/', $texto)) {
+            $texto .= ':00';
+        }
+        $texto = str_replace('T', ' ', $texto);
+        try {
+            $fecha = $texto !== '' ? Carbon::createFromFormat('Y-m-d H:i:s', $texto) : false;
+        } catch (Throwable) {
+            $fecha = false;
+        }
+        if (! $fecha || $fecha->format('Y-m-d H:i:s') !== $texto) {
+            throw new DomainException("Oferta {$n}: ingrese la fecha y hora de entrega de la oferta.");
+        }
+
+        return $fecha;
     }
 
     /**
@@ -234,6 +298,7 @@ class ServicioOferta
                 'publicacion' => (int) $oferta->publicacion->secuencia,
                 'identificacion' => $oferta->proveedor->ruc,
                 'razon_social' => $oferta->proveedor->razon_social,
+                'fecha_entrega' => $oferta->fecha_entrega,
                 'total' => round(array_sum(array_column($items, 'total')), 4),
                 'items' => $items,
                 'archivos' => $this->archivosDeOferta($oferta->id),
@@ -313,9 +378,24 @@ class ServicioOferta
         return $archivo;
     }
 
+    /**
+     * La unidad requirente solo ve RUC/Cedula, razon social y fecha y hora de entrega de cada oferta: no ve precios
+     * ni archivos y no descarga nada (ni por oferta ni el ZIP general).
+     */
+    public static function esSoloUnidad(?User $usuario): bool
+    {
+        return $usuario !== null
+            && $usuario->tieneRol('UNIDAD_REQUIRENTE')
+            && ! $usuario->tieneRol('COMPRAS_JEFE')
+            && ! $usuario->tieneRol('COMPRAS_ANALISTA')
+            && ! $usuario->tieneRol('COMISION_TECNICA')
+            && ! $usuario->tieneRol('ADMIN');
+    }
+
     private function puedeDescargar(Proceso $proceso, User $usuario): bool
     {
         return $usuario->activo
+            && ! self::esSoloUnidad($usuario)
             && ($usuario->tienePermiso('ofertas.ver') || $usuario->tienePermiso('ofertas.registrar'))
             && app(ServicioDocumento::class)->puedeVerProceso($proceso, $usuario);
     }
@@ -373,5 +453,121 @@ class ServicioOferta
             @unlink($zipRuta);
             array_map('unlink', array_filter($temporales, 'file_exists'));
         }, $nombreZip, ['Content-Type' => 'application/zip']);
+    }
+
+    /** Hay algo que descargar: alguna publicacion con ofertas registradas (aunque sean 0, por su Necesidad finalizada). */
+    public function puedeDescargarTodas(Proceso $proceso, User $usuario): bool
+    {
+        return $this->puedeDescargar($proceso, $usuario)
+            && $proceso->publicaciones()->whereNotNull('ofertas_registradas_en')->exists();
+    }
+
+    /**
+     * ZIP general de las ofertas: una carpeta por publicacion ("Publicación N", con "Ciclo C" por delante si el proceso
+     * tuvo mas de un ciclo) con la Necesidad de Contratacion Finalizada en la raiz y una carpeta
+     * "oferta_<ruc>_<razon social>" por cada oferta con los documentos registrados. Una publicacion sin ofertas
+     * solo exporta su Necesidad finalizada.
+     *
+     * @return array{0: string, 1: string} [ruta del ZIP temporal, nombre del archivo]
+     */
+    public function construirZipGeneral(Proceso $proceso, User $usuario): array
+    {
+        abort_unless($this->puedeDescargar($proceso, $usuario), 403, 'No tiene permiso para descargar las ofertas.');
+
+        $publicaciones = DB::table('publicaciones')->where('proceso_id', $proceso->id)->whereNotNull('ofertas_registradas_en')
+            ->orderBy('ciclo')->orderBy('secuencia')->get();
+        abort_if($publicaciones->isEmpty(), 404, 'Aún no hay ofertas registradas.');
+        $variosCiclos = $publicaciones->pluck('ciclo')->unique()->count() > 1;
+
+        $zipRuta = tempnam(sys_get_temp_dir(), 'ofertas_');
+        $zip = new \ZipArchive;
+        abort_unless($zip->open($zipRuta, \ZipArchive::OVERWRITE) === true, 500, 'No se pudo crear el ZIP.');
+        $temporales = [];
+        $usados = [];
+        $agregar = function (Archivo $a, string $nombreZip) use ($zip, &$temporales, &$usados): void {
+            $disco = Storage::disk($a->disco);
+            if (! $disco->exists($a->ruta)) {
+                return;
+            }
+            $local = tempnam(sys_get_temp_dir(), 'ofa_');
+            file_put_contents($local, $disco->get($a->ruta));
+            $temporales[] = $local;
+
+            $final = $nombreZip;
+            for ($n = 2; in_array($final, $usados, true); $n++) {
+                $final = preg_replace('/(\.[^.\/]+)?$/', '_'.$n.'$1', $nombreZip, 1);
+            }
+            $usados[] = $final;
+            $zip->addFile($local, $final);
+        };
+
+        $total = 0;
+        foreach ($publicaciones as $p) {
+            $carpeta = ($variosCiclos ? "Ciclo {$p->ciclo}/" : '')."Publicación {$p->secuencia}";
+            $zip->addEmptyDir($carpeta);
+
+            $necesidad = $p->necesidad_finalizada_documento_id ? $this->archivoDeDocumento((int) $p->necesidad_finalizada_documento_id) : null;
+            if ($necesidad) {
+                $agregar($necesidad, "{$carpeta}/Necesidad_de_Contratacion_Finalizada.pdf");
+            }
+
+            $ofertas = DB::table('ofertas as o')->join('proveedores as pr', 'pr.id', '=', 'o.proveedor_id')
+                ->where('o.publicacion_id', $p->id)->whereNull('o.deleted_at')->orderBy('o.id')
+                ->get(['o.id', 'pr.ruc', 'pr.razon_social']);
+            foreach ($ofertas as $o) {
+                $dir = $carpeta.'/oferta_'.$o->ruc.'_'.Str::slug($o->razon_social, '_');
+                $zip->addEmptyDir($dir);
+                $archivos = Archivo::query()
+                    ->whereIn('id', DB::table('oferta_archivos')->where('oferta_id', $o->id)->pluck('archivo_id'))
+                    ->orderBy('id')->get();
+                foreach ($archivos as $a) {
+                    $agregar($a, $dir.'/'.$a->nombre_original);
+                    $total++;
+                }
+            }
+        }
+        $zip->close();
+
+        DB::table('auditoria')->insert([
+            'user_id' => $usuario->id,
+            'evento' => 'proceso.ofertas_zip_descargado',
+            'entidad' => 'procesos',
+            'entidad_id' => $proceso->id,
+            'valores_nuevos' => json_encode(['publicaciones' => $publicaciones->count(), 'archivos_ofertas' => $total]),
+            'ip' => request()->ip(),
+        ]);
+
+        // addFile lee al cerrar el zip: los temporales se borran despues, al terminar la descarga
+        $this->temporalesZip = $temporales;
+
+        $codigo = $proceso->codigo ? preg_replace('/[^A-Za-z0-9_-]/', '', $proceso->codigo) : 'proceso_'.$proceso->id;
+
+        return [$zipRuta, "Ofertas-{$codigo}.zip"];
+    }
+
+    /** @var array<int, string> */
+    private array $temporalesZip = [];
+
+    public function descargarTodasZip(Proceso $proceso, User $usuario): StreamedResponse
+    {
+        [$ruta, $nombre] = $this->construirZipGeneral($proceso, $usuario);
+        $temporales = $this->temporalesZip;
+
+        return response()->streamDownload(function () use ($ruta, $temporales) {
+            readfile($ruta);
+            @unlink($ruta);
+            array_map('unlink', array_filter($temporales, 'file_exists'));
+        }, $nombre, ['Content-Type' => 'application/zip']);
+    }
+
+    /** Archivo vigente de un documento (el PDF legalizado si lo tiene). */
+    private function archivoDeDocumento(int $documentoId): ?Archivo
+    {
+        $doc = \App\Models\Documento::with(['estadoDocumento', 'versionActual.archivo'])->find($documentoId);
+        if ($doc === null) {
+            return null;
+        }
+
+        return ($doc->estadoDocumento->codigo === 'LEGALIZADO' ? $doc->legalizacionVigente()?->archivo : null) ?? $doc->versionActual?->archivo;
     }
 }

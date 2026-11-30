@@ -37,6 +37,10 @@ class UserForm
                     TextInput::make('unidad')
                         ->label('Unidad / Dirección')
                         ->maxLength(120),
+                    TextInput::make('no_sercop')
+                        ->label('No. SERCOP')
+                        ->minLength(10)
+                        ->maxLength(15),
                     TextInput::make('password')
                         ->label('Contraseña')
                         ->password()

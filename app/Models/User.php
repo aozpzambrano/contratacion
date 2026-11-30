@@ -18,7 +18,7 @@ class User extends Authenticatable implements FilamentUser
     use HasFactory, Notifiable;
 
     protected $fillable = [
-        'name', 'email', 'password', 'cedula', 'cargo', 'unidad', 'activo', 'debe_cambiar_clave',
+        'name', 'email', 'password', 'cedula', 'cargo', 'unidad', 'no_sercop', 'activo', 'debe_cambiar_clave',
     ];
 
     protected $hidden = ['password', 'remember_token'];

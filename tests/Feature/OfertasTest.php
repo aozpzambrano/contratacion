@@ -83,21 +83,33 @@ class OfertasTest extends TestCase
     private function oferta(string $id, string $razon, float $p1, float $p2, ?array $archivos = null): array
     {
         return [
-            'identificacion' => $id, 'razon_social' => $razon, 'precios' => [$this->items[1] => $p1, $this->items[2] => $p2],
+            'identificacion' => $id, 'razon_social' => $razon, 'fecha_entrega' => '2026-12-03 10:30', 'precios' => [$this->items[1] => $p1, $this->items[2] => $p2],
             'archivos' => $archivos ?? [$this->pdfTemporal("oferta_{$id}.pdf")],
         ];
     }
 
-    private function registrar(array $ofertas, ?User $usuario = null): void
+    private function registrar(array $ofertas, ?User $usuario = null, ?array $necesidad = null): void
     {
-        $this->ofertas->registrar($this->proceso->fresh(), $usuario ?? $this->analista, $ofertas);
+        $this->ofertas->registrar($this->proceso->fresh(), $usuario ?? $this->analista, $ofertas, $necesidad ?? $this->pdfTemporal('necesidad_finalizada.pdf'));
     }
 
-    /** El analista remite las ofertas con los tres PDF obligatorios (Necesidad finalizada y los dos memorandos de la comision). */
-    private function remitirOfertas(): array
+    /** Paso 1 del analista: registra el Memorando de solicitud de la designacion (pasa a En designacion de comision). */
+    private function solicitarDesignacion(): void
     {
+        app(\App\Services\ServicioRemisionOfertas::class)->solicitarDesignacion(
+            $this->proceso->fresh(), $this->analista, $this->pdfTemporal('memo_solicitud.pdf')
+        );
+    }
+
+    /** Paso 2: solicita la designacion (si aun no) y remite con el Memorando de designacion (la Necesidad se carga al registrar las ofertas). */
+    private function remitirOfertas(?array $memoDesignacion = null): array
+    {
+        if ($this->proceso->fresh()->estadoProceso->codigo === 'PUBLICADO') {
+            $this->solicitarDesignacion();
+        }
+
         return app(\App\Services\ServicioRemisionOfertas::class)->remitir(
-            $this->proceso->fresh(), $this->analista, $this->pdfTemporal('necesidad_finalizada.pdf'), $this->pdfTemporal('memo_solicitud.pdf'), $this->pdfTemporal('memo_designacion.pdf')
+            $this->proceso->fresh(), $this->analista, $memoDesignacion ?? $this->pdfTemporal('memo_designacion.pdf')
         );
     }
 
@@ -151,7 +163,7 @@ class OfertasTest extends TestCase
             'razon vacia' => [[$this->oferta('1790000000001', '  ', 1, 1)], 'razón social'],
             'proveedor repetido' => [[$this->oferta('1790000000001', 'A', 1, 1), $this->oferta('1790000000001', 'B', 1, 1)], 'repetido'],
             'precio negativo' => [[$this->oferta('1790000000001', 'A', -1, 1)], 'precio unitario del ítem 1'],
-            'precio faltante' => [[['identificacion' => '1790000000001', 'razon_social' => 'A', 'precios' => [$this->items[1] => 1]]], 'precio unitario del ítem 2'],
+            'precio faltante' => [[['identificacion' => '1790000000001', 'razon_social' => 'A', 'fecha_entrega' => '2026-12-03 10:30', 'precios' => [$this->items[1] => 1]]], 'precio unitario del ítem 2'],
         ];
         foreach ($casos as $nombre => [$ofertas, $mensaje]) {
             try {
@@ -203,14 +215,15 @@ class OfertasTest extends TestCase
         $this->assertTrue($this->ofertas->puedeRegistrar($this->proceso->fresh(), $this->analista));
     }
 
-    public function test_con_tres_ofertas_no_se_republica_y_se_habilita_remitir_ofertas(): void
+    public function test_con_tres_ofertas_no_se_republica_y_se_habilita_solicitar_la_designacion(): void
     {
         $this->registrar($this->tres());
         $this->assertFalse(app(ServicioPublicacion::class)->puedePublicar($this->proceso->fresh(), $this->analista));
 
         $this->actingAs($this->analista);
         Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
-            ->assertActionVisible('transicion_remitir_ofertas')
+            ->assertActionVisible('transicion_solicitar_designacion_comision')
+            ->assertActionDoesNotExist('transicion_remitir_ofertas')
             ->assertActionDoesNotExist('transicion_publicar')
             ->assertActionDoesNotExist('ofertas')
             ->assertSee('Farma Uno S.A.')
@@ -221,6 +234,7 @@ class OfertasTest extends TestCase
     {
         $this->actingAs($this->analista);
         $archivo = $this->pdfTemporal('x.pdf');
+        $necesidad = $this->pdfTemporal('necesidad.pdf');
 
         Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
             ->assertActionVisible('ofertas')
@@ -232,6 +246,7 @@ class OfertasTest extends TestCase
                 'ofertas' => [[
                     'identificacion' => '1790000000001',
                     'razon_social' => 'Farma Uno S.A.',
+                    'fecha_entrega' => '2026-12-03 10:30',
                     'precios' => [
                         ['item_id' => $this->items[1], 'linea' => 1, 'descripcion' => 'Paracetamol 500 mg', 'cantidad' => 10, 'precio' => '1.5'],
                         ['item_id' => $this->items[2], 'linea' => 2, 'descripcion' => 'Ibuprofeno 400 mg', 'cantidad' => 4, 'precio' => '2.25'],
@@ -239,6 +254,7 @@ class OfertasTest extends TestCase
                     'archivos' => [$archivo[0]],
                     'nombres_archivos' => [$archivo[0] => 'oferta farma uno.pdf'],
                 ]],
+                'necesidad' => [$necesidad[0]], 'nombre_necesidad' => $necesidad[1],
             ])
             ->assertHasNoActionErrors();
 
@@ -333,7 +349,7 @@ class OfertasTest extends TestCase
         $local = 'comision.'.$partes[count($partes) - 2].'.'.last($partes);
         $this->assertSame("{$local}@ailep.com", $c['usuario']);
         $this->assertSame($local, $c['clave'], 'la clave inicial es el mismo usuario');
-        $this->assertTrue($comision->debe_cambiar_clave, 'debe cambiar la clave en el primer ingreso');
+        $this->assertFalse($comision->debe_cambiar_clave, 'conserva la clave generada: no se le obliga a cambiarla');
         $this->assertTrue(Hash::check($c['clave'], $comision->password));
         $this->assertNotSame($c['clave'], $comision->getRawOriginal('password'));
         $this->assertTrue($this->procesos->estaAsignado($proceso, $comision));
@@ -366,12 +382,22 @@ class OfertasTest extends TestCase
         return [$this->proceso->fresh(), User::where('email', $c['usuario'])->firstOrFail()];
     }
 
-    public function test_informe_de_devolucion_de_la_comision_pide_dos_pdf_y_deja_el_proceso_para_reapertura(): void
+    public function test_informe_de_devolucion_de_la_comision_pide_tres_pdf_y_deja_el_proceso_para_reapertura(): void
     {
         [$proceso, $comision] = $this->procesoEnComision();
         $informes = app(ServicioInformeComision::class);
-        $tipos = TipoDocumento::whereIn('codigo', ['MEMORANDO_REMISION_INFORME', 'INFORME_RECOMENDACION_DEVOLUCION'])->pluck('id');
-        $this->assertCount(2, $tipos);
+        $tipos = TipoDocumento::whereIn('codigo', ['MEMORANDO_REMISION_INFORME', 'INFORME_RECOMENDACION_DEVOLUCION', 'VALIDACION_FIRMAS_INFORME'])->pluck('id');
+        $this->assertCount(3, $tipos);
+
+        // falta la Validacion de firmas
+        try {
+            $informes->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, ['memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => []]);
+            $this->fail('Debio exigir la Validacion de firmas');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Validación de firmas', $e->getMessage());
+        }
+        $this->assertSame('EN_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'));
 
         // falta el informe: no cambia nada y no quedan temporales
         try {
@@ -385,7 +411,7 @@ class OfertasTest extends TestCase
         $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'));
 
         $informes->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
-            'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'),
+            'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
         ]);
 
         $this->assertSame('PARA_REAPERTURA', $this->proceso->fresh()->estadoProceso->codigo);
@@ -394,7 +420,7 @@ class OfertasTest extends TestCase
         $this->assertTrue(app(\App\Services\ServicioDocumento::class)->puedeVerProceso($proceso->fresh(), $this->unidad));
         $estados = DB::table('documentos as d')->join('estados_documento as e', 'e.id', '=', 'd.estado_documento_id')
             ->whereIn('d.tipo_documento_id', $tipos)->where('d.proceso_id', $proceso->id)->pluck('e.codigo');
-        $this->assertCount(2, $estados);
+        $this->assertCount(3, $estados);
         $this->assertSame(['LEGALIZADO'], $estados->unique()->values()->all());
         $this->assertSame(1, DB::table('devoluciones')->where('proceso_id', $proceso->id)->count());
         // la comision sigue activa pero en solo lectura: ve el proceso y ya no remite ni carga documentos
@@ -507,7 +533,7 @@ class OfertasTest extends TestCase
     {
         [$proceso, $comision] = $this->procesoEnComision();
         app(ServicioInformeComision::class)->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
-            'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'),
+            'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
         ]);
 
         return $this->proceso->fresh();
@@ -541,6 +567,24 @@ class OfertasTest extends TestCase
         // igual que en el ciclo 1: el Jefe asigna al analista y el proceso pasa a Para publicar
         $this->procesos->asignarAnalista($proceso, $this->analista, $this->jefe);
         $this->assertSame('PARA_PUBLICAR', $this->proceso->fresh()->estadoProceso->codigo);
+    }
+
+    public function test_el_modal_de_reabrir_no_pide_lo_que_el_proceso_ya_tiene(): void
+    {
+        $this->devolucionDeLaComision();
+        $this->actingAs($this->unidad);
+        $memo = $this->pdfTemporal('memo_reapertura.pdf');
+
+        // solo Memorando, numero y publicaciones con sus horas: el distributivo y los adicionales ya se cargaron en el ciclo 1
+        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
+            ->callAction('transicion_reabrir_unidad', [
+                'memorando' => [$memo[0]], 'nombre_memorando' => $memo[1],
+                'numero_memorando' => 'AIL-REAB-2', 'numero_publicaciones' => 1, 'horas_1' => 24,
+            ])
+            ->assertHasNoActionErrors();
+
+        $this->assertSame('LEGALIZADO', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame(2, $this->proceso->fresh()->ciclo);
     }
 
     public function test_en_para_reapertura_la_unidad_cierra_sin_reapertura_con_comentario(): void
@@ -656,69 +700,194 @@ class OfertasTest extends TestCase
         $ver()->assertActionDoesNotExist('devolver_sin_ofertas');
     }
 
-    public function test_remitir_ofertas_exige_necesidad_finalizada_y_los_dos_memorandos(): void
+    public function test_remitir_a_la_comision_se_hace_en_dos_pasos_con_su_memorando_cada_uno(): void
     {
         $this->registrar($this->tres());
         $remision = app(\App\Services\ServicioRemisionOfertas::class);
-        $tipos = TipoDocumento::whereIn('codigo', ['NECESIDAD_CONTRATACION_FINALIZADA', 'MEMORANDO_SOLICITUD_DESIGNACION_COMISION', 'MEMORANDO_DESIGNACION_COMISION'])->pluck('id');
-        $this->assertCount(3, $tipos);
+        $tipoSolicitud = TipoDocumento::where('codigo', 'MEMORANDO_SOLICITUD_DESIGNACION_COMISION')->value('id');
+        $tipoDesignacion = TipoDocumento::where('codigo', 'MEMORANDO_DESIGNACION_COMISION')->value('id');
 
-        // solo el analista asignado puede remitir
-        $this->assertTrue($remision->puedeRemitir($this->proceso->fresh(), $this->analista));
-        $this->assertFalse($remision->puedeRemitir($this->proceso->fresh(), $this->unidad));
+        // paso 1: solo el analista asignado; "Remitir ofertas" aun no esta disponible
+        $this->assertTrue($remision->puedeSolicitarDesignacion($this->proceso->fresh(), $this->analista));
+        $this->assertFalse($remision->puedeSolicitarDesignacion($this->proceso->fresh(), $this->unidad));
+        $this->assertFalse($remision->puedeRemitir($this->proceso->fresh(), $this->analista));
 
-        // cada caso crea su temporal justo antes de ejecutarse
-        $casos = [
-            'sin memorando de designacion' => [fn () => [$this->pdfTemporal('necesidad.pdf'), $this->pdfTemporal('solicitud.pdf'), []], 'Memorando de Designación de la Comisión'],
-            'sin memorando de solicitud' => [fn () => [$this->pdfTemporal('necesidad.pdf'), [], $this->pdfTemporal('designacion.pdf')], 'Memorando de Solicitud'],
-            'sin necesidad' => [fn () => [[], $this->pdfTemporal('solicitud.pdf'), $this->pdfTemporal('designacion.pdf')], 'Necesidad de Contratación Finalizada'],
-        ];
-        foreach ($casos as $caso => [$crear, $mensaje]) {
-            [$necesidad, $solicitud, $designacion] = $crear();
-            try {
-                $remision->remitir($this->proceso->fresh(), $this->analista, $necesidad, $solicitud, $designacion);
-                $this->fail("Debio exigir el documento: {$caso}");
-            } catch (DomainException $e) {
-                $this->assertStringContainsString($mensaje, $e->getMessage(), $caso);
-            }
-            $this->assertSame('PUBLICADO', $this->proceso->fresh()->estadoProceso->codigo, $caso);
-            $this->assertSame(0, DB::table('documentos')->whereIn('tipo_documento_id', $tipos)->count(), $caso);
-            $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'), "sin temporales ({$caso})");
+        try {
+            $remision->solicitarDesignacion($this->proceso->fresh(), $this->analista, []);
+            $this->fail('Debio exigir el Memorando de solicitud');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Memorando de Solicitud', $e->getMessage());
         }
+        $this->assertSame('PUBLICADO', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame(0, DB::table('documentos')->where('tipo_documento_id', $tipoSolicitud)->count());
+
+        $this->solicitarDesignacion();
+        $this->assertSame('EN_DESIGNACION_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame(1, DB::table('documentos')->where('tipo_documento_id', $tipoSolicitud)->where('proceso_id', $this->proceso->id)->count());
+        $this->assertFalse($remision->puedeSolicitarDesignacion($this->proceso->fresh(), $this->analista), 'el paso 1 ya se hizo');
+
+        // paso 2: el Memorando de designacion; sin el no se remite
+        $this->assertTrue($remision->puedeRemitir($this->proceso->fresh(), $this->analista));
+        try {
+            $remision->remitir($this->proceso->fresh(), $this->analista, []);
+            $this->fail('Debio exigir el Memorando de designacion');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Memorando de Designación de la Comisión', $e->getMessage());
+        }
+        $this->assertSame('EN_DESIGNACION_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'));
+
+        // varios memorandos solo con Comision + Financiero + Juridico (aqui la designacion es otra)
+        $this->assertFalse($remision->admiteVariosMemorandosDesignacion($this->proceso->fresh()));
+        try {
+            $remision->remitir($this->proceso->fresh(), $this->analista, [$this->pdfTemporal('d1.pdf'), $this->pdfTemporal('d2.pdf')]);
+            $this->fail('Debio rechazar varios memorandos');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Comisión Técnica + Financiero + Jurídico', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('documentos')->where('tipo_documento_id', $tipoDesignacion)->count());
+        $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'));
 
         $this->remitirOfertas();
         $this->assertSame('EN_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
         $estados = DB::table('documentos as d')->join('estados_documento as e', 'e.id', '=', 'd.estado_documento_id')
-            ->whereIn('d.tipo_documento_id', $tipos)->where('d.proceso_id', $this->proceso->id)->pluck('e.codigo');
-        $this->assertCount(3, $estados);
+            ->whereIn('d.tipo_documento_id', [$tipoSolicitud, $tipoDesignacion])->where('d.proceso_id', $this->proceso->id)->pluck('e.codigo');
+        $this->assertCount(2, $estados);
         $this->assertTrue($estados->every(fn ($e) => $e === 'LEGALIZADO'));
+
+        // la Necesidad finalizada se cargo al registrar las ofertas de la publicacion
+        $necesidad = DB::table('publicaciones')->where('proceso_id', $this->proceso->id)->value('necesidad_finalizada_documento_id');
+        $this->assertNotNull($necesidad);
     }
 
-    public function test_el_boton_remitir_ofertas_pide_los_tres_pdf_desde_la_pantalla(): void
+    public function test_con_comision_financiero_juridico_se_adjuntan_varios_memorandos_de_designacion(): void
+    {
+        // monto total mayor a 500.000: Comision Tecnica + Financiero + Juridico
+        $this->registrar([
+            $this->oferta('1790000000001', 'Farma Uno S.A.', 40000, 40000),
+            $this->oferta('1790000000002', 'Farma Dos S.A.', 40000, 40000),
+            $this->oferta('1790000000003', 'Farma Tres S.A.', 40000, 40000),
+        ]);
+        $remision = app(\App\Services\ServicioRemisionOfertas::class);
+        $this->assertSame('COMISION_FINANCIERO_JURIDICO', $remision->designacionSugerida($this->proceso->fresh())['codigo']);
+        $this->assertTrue($remision->admiteVariosMemorandosDesignacion($this->proceso->fresh()));
+
+        $this->solicitarDesignacion();
+        $remision->remitir($this->proceso->fresh(), $this->analista, [
+            $this->pdfTemporal('designacion_comision.pdf'), $this->pdfTemporal('designacion_financiero.pdf'), $this->pdfTemporal('designacion_juridico.pdf'),
+        ]);
+
+        $this->assertSame('EN_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame(3, DB::table('documentos as d')->join('tipos_documento as t', 't.id', '=', 'd.tipo_documento_id')
+            ->where('t.codigo', 'MEMORANDO_DESIGNACION_COMISION')->where('d.proceso_id', $this->proceso->id)->count());
+    }
+
+    public function test_los_botones_solicitar_designacion_y_remitir_ofertas_aparecen_en_su_estado(): void
     {
         $this->registrar($this->tres());
         $this->actingAs($this->analista);
+        $ver = fn () => Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()]);
 
-        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
-            ->assertActionVisible('transicion_remitir_ofertas')
-            ->callAction('transicion_remitir_ofertas', ['necesidad' => null, 'memo_solicitud' => null, 'memo_designacion' => null])
-            ->assertHasActionErrors(['necesidad' => 'required', 'memo_solicitud' => 'required', 'memo_designacion' => 'required']);
+        $ver()->assertActionVisible('transicion_solicitar_designacion_comision')
+            ->assertActionDoesNotExist('transicion_remitir_ofertas')
+            ->callAction('transicion_solicitar_designacion_comision', ['memo_solicitud' => null])
+            ->assertHasActionErrors(['memo_solicitud' => 'required']);
         $this->assertSame('PUBLICADO', $this->proceso->fresh()->estadoProceso->codigo);
 
-        $necesidad = $this->pdfTemporal('necesidad.pdf');
         $solicitud = $this->pdfTemporal('solicitud.pdf');
-        $designacion = $this->pdfTemporal('designacion.pdf');
-        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
-            ->callAction('transicion_remitir_ofertas', [
-                'necesidad' => [$necesidad[0]], 'nombre_necesidad' => $necesidad[1],
-                'memo_solicitud' => [$solicitud[0]], 'nombre_memo_solicitud' => $solicitud[1],
-                'memo_designacion' => [$designacion[0]], 'nombre_memo_designacion' => $designacion[1],
-            ])
+        $ver()->callAction('transicion_solicitar_designacion_comision', ['memo_solicitud' => [$solicitud[0]], 'nombre_memo_solicitud' => $solicitud[1]])
             ->assertHasNoActionErrors();
+        $errores = collect(session('filament.notifications', []))->where('status', 'danger')->pluck('body')->all();
+        $this->assertSame([], $errores, 'la accion no debio fallar');
+        $this->assertSame('EN_DESIGNACION_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
 
+        $ver()->assertActionDoesNotExist('transicion_solicitar_designacion_comision')
+            ->assertActionVisible('transicion_remitir_ofertas')
+            ->callAction('transicion_remitir_ofertas', ['memo_designacion' => null])
+            ->assertHasActionErrors(['memo_designacion' => 'required']);
+        $this->assertSame('EN_DESIGNACION_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
+
+        $designacion = $this->pdfTemporal('designacion.pdf');
+        $ver()->callAction('transicion_remitir_ofertas', ['memo_designacion' => [$designacion[0]], 'nombre_memo_designacion' => $designacion[1]])
+            ->assertHasNoActionErrors();
         $errores = collect(session('filament.notifications', []))->where('status', 'danger')->pluck('body')->all();
         $this->assertSame([], $errores, 'la accion no debio fallar');
         $this->assertSame('EN_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
+    }
+
+    public function test_cada_publicacion_exige_fecha_de_entrega_por_oferta_y_su_necesidad_finalizada(): void
+    {
+        // la Necesidad es obligatoria, tambien con 0 ofertas
+        try {
+            $this->ofertas->registrar($this->proceso->fresh(), $this->analista, [], []);
+            $this->fail('Debio exigir la Necesidad de Contratacion Finalizada');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Necesidad de Contratación Finalizada', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('ofertas')->count());
+
+        // la fecha y hora de entrega es obligatoria y valida
+        foreach ([null, '', 'ayer', '2026-13-45 10:00'] as $invalida) {
+            $oferta = $this->oferta('1790000000001', 'Farma Uno S.A.', 1, 1);
+            $oferta['fecha_entrega'] = $invalida;
+            try {
+                $this->registrar([$oferta]);
+                $this->fail('Debio exigir la fecha y hora de entrega');
+            } catch (DomainException $e) {
+                $this->assertStringContainsString('fecha y hora de entrega', $e->getMessage());
+            }
+        }
+        $this->assertSame(0, DB::table('ofertas')->count());
+        $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'));
+
+        $this->registrar([$this->oferta('1790000000001', 'Farma Uno S.A.', 1, 1)]);
+        $this->assertSame('2026-12-03 10:30', \Illuminate\Support\Carbon::parse(DB::table('ofertas')->value('fecha_entrega'))->setTimezone(config('app.timezone'))->format('Y-m-d H:i'));
+        $publicacion = DB::table('publicaciones')->where('proceso_id', $this->proceso->id)->first();
+        $this->assertNotNull($publicacion->necesidad_finalizada_documento_id);
+
+        // una publicacion con 0 ofertas tambien guarda su Necesidad
+        $this->publicar('NC-2026-002');
+        $this->registrar([]);
+        $this->assertSame(2, DB::table('publicaciones')->where('proceso_id', $this->proceso->id)->whereNotNull('necesidad_finalizada_documento_id')->count());
+    }
+
+    public function test_el_boton_general_descarga_un_zip_por_publicacion_con_necesidad_y_ofertas(): void
+    {
+        $this->registrar([
+            $this->oferta('1790000000001', 'Farma Uno S.A.', 1, 1, [$this->pdfTemporal('propuesta.pdf'), $this->pdfTemporal('anexo.xlsx', 'x')]),
+            $this->oferta('1790000000002', 'Farma Dos S.A.', 1, 1),
+        ]);
+        $this->publicar('NC-2026-002');
+        $this->registrar([]);
+
+        $this->actingAs($this->analista);
+        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])->assertActionVisible('descargar_ofertas');
+        // la unidad requirente no descarga ofertas
+        $this->actingAs($this->unidad);
+        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])->assertActionDoesNotExist('descargar_ofertas');
+
+        [$ruta, $nombre] = $this->ofertas->construirZipGeneral($this->proceso->fresh(), $this->analista);
+        $this->assertSame('Ofertas-'.preg_replace('/[^A-Za-z0-9_-]/', '', $this->proceso->fresh()->codigo).'.zip', $nombre);
+
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($ruta) === true);
+        $nombres = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $nombres[] = $zip->getNameIndex($i);
+        }
+        $zip->close();
+        @unlink($ruta);
+
+        foreach ([
+            'Publicación 1/Necesidad_de_Contratacion_Finalizada.pdf',
+            'Publicación 1/oferta_1790000000001_farma_uno_sa/propuesta.pdf',
+            'Publicación 1/oferta_1790000000001_farma_uno_sa/anexo.xlsx',
+            'Publicación 1/oferta_1790000000002_farma_dos_sa/oferta_1790000000002.pdf',
+            'Publicación 2/Necesidad_de_Contratacion_Finalizada.pdf',
+        ] as $esperado) {
+            $this->assertContains($esperado, $nombres);
+        }
+        $this->assertSame([], array_values(array_filter($nombres, fn ($n) => str_starts_with($n, 'Publicación 2/oferta_'))), 'sin ofertas: solo la Necesidad');
     }
 
     public function test_la_seccion_ofertas_muestra_la_publicacion_aunque_no_tenga_ofertas(): void
@@ -795,7 +964,7 @@ class OfertasTest extends TestCase
         [$ruta, $nombre] = $this->pdfTemporal('nota_tardia.pdf');
         $tardio = $servicio->crearDocumento($proceso, $otros, null, $ruta, $nombre, null, $comision);
         app(ServicioInformeComision::class)->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
-            'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'),
+            'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
         ]);
         $proceso = $proceso->fresh();
         $this->assertTrue($servicio->tiposDisponibles($proceso, $comision->fresh())->isEmpty());
@@ -1000,5 +1169,79 @@ class OfertasTest extends TestCase
 
         $this->actingAs($this->analista);
         Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])->assertSee('Descargar oferta (ZIP)');
+    }
+
+    public function test_la_fecha_de_entrega_debe_estar_entre_la_publicacion_y_la_fecha_limite_inclusive(): void
+    {
+        // publicacion: 2026-12-01 08:00 a 2026-12-05 17:00
+        $casos = [
+            '2026-12-01 07:59' => 'mayor o igual a la fecha de publicación',
+            '2026-12-05 17:01' => 'menor o igual a la fecha límite',
+        ];
+        foreach ($casos as $fecha => $mensaje) {
+            $oferta = $this->oferta('1790000000001', 'Farma Uno S.A.', 1, 1);
+            $oferta['fecha_entrega'] = $fecha;
+            try {
+                $this->registrar([$oferta]);
+                $this->fail("Debio rechazar la entrega {$fecha}");
+            } catch (DomainException $e) {
+                $this->assertStringContainsString($mensaje, $e->getMessage(), $fecha);
+            }
+            $this->assertSame(0, DB::table('ofertas')->count(), $fecha);
+            $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'), $fecha);
+        }
+
+        // los extremos son validos (mayor o igual y menor o igual)
+        $a = $this->oferta('1790000000001', 'Farma Uno S.A.', 1, 1);
+        $a['fecha_entrega'] = '2026-12-01 08:00';
+        $b = $this->oferta('1790000000002', 'Farma Dos S.A.', 1, 1);
+        $b['fecha_entrega'] = '2026-12-05 17:00';
+        $this->registrar([$a, $b]);
+        $this->assertSame(2, DB::table('ofertas')->count());
+    }
+
+    public function test_la_unidad_solo_ve_ruc_razon_social_y_fecha_de_entrega_y_no_descarga_ofertas(): void
+    {
+        $this->registrar([$this->oferta('1790000000001', 'Farma Uno S.A.', 1.5, 2.25)]);
+        $id = $this->ofertas->resumen($this->proceso->fresh())->first()['id'];
+
+        $this->actingAs($this->unidad);
+        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
+            ->assertSee('1790000000001')
+            ->assertSee('Farma Uno S.A.')
+            ->assertSee('Fecha y hora de entrega de ofertas')
+            ->assertDontSee('Total del proceso')
+            ->assertDontSee('Detalle por ítem')
+            ->assertDontSee('$ 24.00')
+            ->assertDontSee('Descargar oferta (ZIP)')
+            ->assertActionDoesNotExist('descargar_ofertas');
+
+        $this->assertFalse($this->ofertas->puedeDescargarTodas($this->proceso->fresh(), $this->unidad));
+        $this->get(route('ofertas.descargar_zip', $id))->assertForbidden();
+        $this->get(route('procesos.ofertas_zip', $this->proceso->id))->assertForbidden();
+
+        // el analista conserva todo
+        $this->actingAs($this->analista);
+        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
+            ->assertSee('Total del proceso')
+            ->assertSee('Descargar oferta (ZIP)')
+            ->assertActionVisible('descargar_ofertas');
+    }
+
+    public function test_el_informe_admite_otros_documentos_opcionales(): void
+    {
+        [$proceso, $comision] = $this->procesoEnComision();
+        $informes = app(ServicioInformeComision::class);
+        $otros = TipoDocumento::where('codigo', 'OTROS')->value('id');
+
+        $informes->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
+            'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
+        ], [$this->pdfTemporal('anexo_uno.pdf'), $this->pdfTemporal('anexo_dos.pdf')]);
+
+        $this->assertSame('PARA_REAPERTURA', $this->proceso->fresh()->estadoProceso->codigo);
+        $docs = DB::table('documentos')->where('proceso_id', $proceso->id)->where('tipo_documento_id', $otros)->get();
+        $this->assertCount(2, $docs);
+        $this->assertTrue($docs->every(fn ($d) => (int) $d->creado_por === $comision->id));
+        $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'));
     }
 }

@@ -16,10 +16,13 @@ use Illuminate\Support\Str;
 use Throwable;
 
 /**
- * "Remitir ofertas" (Publicado -> Para documentacion): el analista asignado sube la Necesidad de Contratacion
- * Finalizada, el Memorando de solicitud de la designacion de la comision y el Memorando de designacion de la
- * comision (un PDF legalizado cada uno) y remite las ofertas a la unidad requirente. La BD exige los tres
- * documentos legalizados y que la decision del flujo sea "remitir".
+ * Antes de remitir a la comision el analista asignado hace dos pasos:
+ *  1. "Solicitar designacion de comision" (Publicado -> En designacion de comision): registra el Memorando de solicitud
+ *     de la designacion de la comision (PDF legalizado).
+ *  2. "Remitir ofertas" (En designacion de comision -> En comision tecnica): registra el Memorando de designacion de la
+ *     comision (PDF legalizado; varios solo si la designacion sugerida es Comision + Financiero + Juridico).
+ * La Necesidad de Contratacion Finalizada ya se cargo por publicacion al registrar las ofertas (ServicioOferta).
+ * La BD exige los documentos legalizados y que la decision del flujo sea "remitir".
  *
  * Tambien calcula que designacion corresponde (Servidor Afin, Comision Tecnica o Comision + Financiero + Juridico)
  * segun el mayor monto total entre las ofertas recibidas, para mostrarla como aviso informativo a Compras.
@@ -41,6 +44,8 @@ class ServicioRemisionOfertas
 
     public const TRANSICION = 'remitir_ofertas';
 
+    public const TRANSICION_SOLICITUD = 'solicitar_designacion_comision';
+
     /** Dominio de los usuarios que se crean para la Comision Tecnica de cada proceso. */
     public const DOMINIO_COMISION = '@ailep.com';
 
@@ -50,6 +55,16 @@ class ServicioRemisionOfertas
         private readonly ServicioOferta $ofertas,
     ) {}
 
+    /** Paso 1: el analista asignado registra el Memorando de solicitud de la designacion de la comision (Publicado -> En designacion de comision). */
+    public function puedeSolicitarDesignacion(Proceso $proceso, User $usuario): bool
+    {
+        return $this->transicion($proceso, $usuario, self::TRANSICION_SOLICITUD) !== null
+            && $usuario->tienePermiso('documentos.registrar_legalizado')
+            && $this->procesos->estaAsignado($proceso, $usuario)
+            && $this->ofertas->puedeRemitir($proceso);
+    }
+
+    /** Paso 2: con la designacion solicitada, el analista asignado remite las ofertas a la comision. */
     public function puedeRemitir(Proceso $proceso, User $usuario): bool
     {
         return $this->transicion($proceso, $usuario) !== null
@@ -58,9 +73,15 @@ class ServicioRemisionOfertas
             && $this->ofertas->puedeRemitir($proceso);
     }
 
-    private function transicion(Proceso $proceso, User $usuario): ?TransicionProceso
+    /** Solo cuando la designacion sugerida incluye Financiero y Juridico se admiten varios memorandos de designacion. */
+    public function admiteVariosMemorandosDesignacion(Proceso $proceso): bool
     {
-        return $this->procesos->transicionesDisponibles($proceso, $usuario)->firstWhere('codigo', self::TRANSICION);
+        return ($this->designacionSugerida($proceso)['codigo'] ?? null) === 'COMISION_FINANCIERO_JURIDICO';
+    }
+
+    private function transicion(Proceso $proceso, User $usuario, string $codigo = self::TRANSICION): ?TransicionProceso
+    {
+        return $this->procesos->transicionesDisponibles($proceso, $usuario)->firstWhere('codigo', $codigo);
     }
 
     /**
@@ -91,45 +112,84 @@ class ServicioRemisionOfertas
     /** El aviso se muestra al Jefe/Analista de Compras con las ofertas registradas y antes de remitirlas. */
     public function puedeVerAviso(Proceso $proceso, User $usuario): bool
     {
-        return $proceso->estadoProceso?->codigo === 'PUBLICADO'
+        return in_array($proceso->estadoProceso?->codigo, ['PUBLICADO', 'EN_DESIGNACION_COMISION'], true)
             && ($usuario->tieneRol('COMPRAS_JEFE') || $usuario->tieneRol('COMPRAS_ANALISTA'))
             && $this->ofertas->ofertasRegistradas($proceso);
     }
 
     /**
-     * @param  array{0: string, 1: string}  $necesidad  [ruta temporal, nombre original]
+     * Paso 1: registra el Memorando de solicitud de la designacion de la comision y pasa a "En designacion de comision".
+     *
      * @param  array{0: string, 1: string}  $memoSolicitud  [ruta temporal, nombre original]
-     * @param  array{0: string, 1: string}  $memoDesignacion  [ruta temporal, nombre original]
+     */
+    public function solicitarDesignacion(Proceso $proceso, User $usuario, array $memoSolicitud): void
+    {
+        $temporales = [$memoSolicitud[0] ?? ''];
+
+        try {
+            if (! $this->puedeSolicitarDesignacion($proceso, $usuario)) {
+                throw new DomainException('No puede solicitar la designación de la comisión en este momento.');
+            }
+            if (empty($memoSolicitud[0])) {
+                throw new DomainException('Cargue el Memorando de Solicitud de la Designación de la Comisión (PDF).');
+            }
+
+            $transicion = $this->transicion($proceso, $usuario, self::TRANSICION_SOLICITUD);
+            $tipo = $this->tipo(self::TIPO_MEMO_SOLICITUD);
+
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $tipo, $memoSolicitud) {
+                $this->documentos->registrarLegalizadoDirecto($proceso, $tipo, null, $memoSolicitud[0], $memoSolicitud[1] ?? basename($memoSolicitud[0]), $usuario, 'registrar_legalizado');
+
+                DB::table('auditoria')->insert([
+                    'user_id' => $usuario->id,
+                    'evento' => 'proceso.designacion_comision_solicitada',
+                    'entidad' => 'procesos',
+                    'entidad_id' => $proceso->id,
+                    'valores_nuevos' => json_encode(['documentos' => [self::TIPO_MEMO_SOLICITUD]]),
+                ]);
+
+                $this->procesos->aplicarTransicion($proceso, $transicion, $usuario);
+            });
+        } catch (QueryException $e) {
+            $this->limpiar($temporales);
+            throw new DomainException($this->mensajeDeBase($e), 0, $e);
+        } catch (Throwable $e) {
+            $this->limpiar($temporales);
+            throw $e;
+        }
+    }
+
+    /**
+     * Paso 2: registra el Memorando de designacion de la comision y remite las ofertas a la Comision Tecnica.
+     *
+     * @param  array  $memoDesignacion  un par [ruta temporal, nombre original] o, solo si la designacion sugerida es
+     *                                  Comision + Financiero + Juridico, una lista de pares
      * @return array{usuario: string, nombre: string, clave: string} credenciales de la Comision Tecnica (la clave se muestra una sola vez)
      */
-    public function remitir(Proceso $proceso, User $usuario, array $necesidad, array $memoSolicitud, array $memoDesignacion): array
+    public function remitir(Proceso $proceso, User $usuario, array $memoDesignacion): array
     {
-        $temporales = [$necesidad[0] ?? '', $memoSolicitud[0] ?? '', $memoDesignacion[0] ?? ''];
+        $memorandos = isset($memoDesignacion[0]) && is_string($memoDesignacion[0])
+            ? [$memoDesignacion]
+            : array_values(array_filter($memoDesignacion, fn ($m) => ! empty($m[0])));
+        $temporales = array_column($memorandos, 0);
 
         try {
             if (! $this->puedeRemitir($proceso, $usuario)) {
                 throw new DomainException('No puede remitir las ofertas en este momento.');
             }
-            if (empty($necesidad[0])) {
-                throw new DomainException('Cargue la Necesidad de Contratación Finalizada (PDF).');
-            }
-            if (empty($memoSolicitud[0])) {
-                throw new DomainException('Cargue el Memorando de Solicitud de la Designación de la Comisión (PDF).');
-            }
-            if (empty($memoDesignacion[0])) {
+            if ($memorandos === []) {
                 throw new DomainException('Cargue el Memorando de Designación de la Comisión (PDF).');
+            }
+            if (count($memorandos) > 1 && ! $this->admiteVariosMemorandosDesignacion($proceso)) {
+                throw new DomainException('Solo se admiten varios Memorandos de Designación cuando la designación es Comisión Técnica + Financiero + Jurídico.');
             }
 
             $transicion = $this->transicion($proceso, $usuario);
-            $cargas = [
-                [$this->tipo(self::TIPO_NECESIDAD), $necesidad],
-                [$this->tipo(self::TIPO_MEMO_SOLICITUD), $memoSolicitud],
-                [$this->tipo(self::TIPO_MEMO_DESIGNACION), $memoDesignacion],
-            ];
+            $tipo = $this->tipo(self::TIPO_MEMO_DESIGNACION);
 
             $credenciales = null;
-            DB::transaction(function () use ($proceso, $usuario, $transicion, $cargas, &$credenciales) {
-                foreach ($cargas as [$tipo, $archivo]) {
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $tipo, $memorandos, &$credenciales) {
+                foreach ($memorandos as $archivo) {
                     $this->documentos->registrarLegalizadoDirecto($proceso, $tipo, null, $archivo[0], $archivo[1] ?? basename($archivo[0]), $usuario, 'registrar_legalizado');
                 }
 
@@ -138,10 +198,10 @@ class ServicioRemisionOfertas
                     'evento' => 'proceso.ofertas_remitidas',
                     'entidad' => 'procesos',
                     'entidad_id' => $proceso->id,
-                    'valores_nuevos' => json_encode(['documentos' => [self::TIPO_NECESIDAD, self::TIPO_MEMO_SOLICITUD, self::TIPO_MEMO_DESIGNACION]]),
+                    'valores_nuevos' => json_encode(['documentos' => [self::TIPO_MEMO_DESIGNACION], 'memorandos' => count($memorandos)]),
                 ]);
 
-                // La BD comprueba la decision del flujo y que los tres documentos esten legalizados.
+                // La BD comprueba la decision del flujo y que los documentos esten legalizados.
                 $this->procesos->aplicarTransicion($proceso, $transicion, $usuario);
 
                 $credenciales = $this->crearUsuarioComision($proceso, $usuario);
@@ -159,17 +219,17 @@ class ServicioRemisionOfertas
 
     /**
      * Crea (o reactiva, si el proceso vuelve a remitirse tras una devolucion) el usuario de la Comision Tecnica
-     * del proceso, con clave temporal, y lo asigna al proceso. La clave solo se devuelve aqui.
+     * del proceso, con la clave generada (no se le obliga a cambiarla), y lo asigna al proceso. La clave solo se devuelve aqui.
      */
     private function crearUsuarioComision(Proceso $proceso, User $analista): array
     {
         $referencia = $proceso->codigo ?: 'proceso-'.$proceso->id;
         $correo = $this->correoComision($proceso, $referencia);
-        $clave = Str::before($correo, '@'); // la clave temporal es el mismo usuario (p. ej. comision.001)
+        $clave = Str::before($correo, '@'); // la clave generada es el mismo usuario (p. ej. comision.001)
         $nombre = 'Comisión Técnica '.$referencia;
 
         $comision = User::where('email', $correo)->first() ?? new User(['email' => $correo]);
-        $comision->fill(['name' => $nombre, 'activo' => true, 'debe_cambiar_clave' => true]);
+        $comision->fill(['name' => $nombre, 'activo' => true, 'debe_cambiar_clave' => false]);
         $comision->password = $clave; // el modelo lo cifra
         $comision->save();
 

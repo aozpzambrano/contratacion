@@ -416,11 +416,13 @@ class LegalizacionTest extends TestCase
         $this->assertSame('LEGALIZADO', $this->estado($this->informe));
         $this->assertSame($codigo, $this->proceso->fresh()->codigo);
 
+        // el proceso ya tenia analista y numero: al remitir la unidad vuelve a Para publicar sin que el Jefe lo asigne
         $this->procesos->aplicarTransicion($this->proceso->fresh(), $this->transicion('remitir_correccion'), $this->unidad);
-        $this->assertSame('LEGALIZADO', $this->estadoProceso());
-        $this->procesos->asignarAnalista($this->proceso->fresh(), $this->analista, $this->jefe);
         $this->assertSame('PARA_PUBLICAR', $this->estadoProceso());
         $this->assertSame($codigo, $this->proceso->fresh()->codigo, 'no se genera un codigo nuevo');
+        $this->assertSame(1, $this->proceso->asignaciones()->where('user_id', $this->analista->id)->where('activo', true)->count());
+        $this->assertContains('devolver_publicacion', $this->procesos->transicionesDisponibles($this->proceso->fresh(), $this->analista)->pluck('codigo')->all());
+        $this->assertSame([], $this->procesos->transicionesDisponibles($this->proceso->fresh(), $this->unidad)->pluck('codigo')->all());
     }
 
     public function test_descarga_del_pdf_legalizado_solo_con_permiso_y_si_esta_legalizado(): void

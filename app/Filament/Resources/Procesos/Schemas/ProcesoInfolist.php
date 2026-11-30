@@ -130,6 +130,7 @@ class ProcesoInfolist
                             $porPublicacion = app(ServicioOferta::class)->resumen($record)
                                 ->map(fn ($o) => $o + [
                                     'total_texto' => '$ '.number_format($o['total'], 2, '.', ','),
+                                    'entrega_texto' => $o['fecha_entrega']?->format('d/m/Y H:i') ?? '-',
                                     'detalle_tabla' => $o['items'],
                                     'zip' => $o['archivos'] === [] ? null : ['url' => route('ofertas.descargar_zip', $o['id']), 'archivos' => count($o['archivos'])],
                                 ])
@@ -155,9 +156,14 @@ class ProcesoInfolist
                                 ->schema([
                                     TextEntry::make('identificacion')->label('RUC / Cédula'),
                                     TextEntry::make('razon_social')->label('Razón Social'),
-                                    ViewEntry::make('detalle_tabla')->hiddenLabel()->view('filament.infolists.oferta-detalle')->columnSpanFull(),
-                                    TextEntry::make('total_texto')->label('Total del proceso')->columnSpanFull(),
-                                    ViewEntry::make('zip')->hiddenLabel()->view('filament.infolists.oferta-zip')->columnSpanFull(),
+                                    TextEntry::make('entrega_texto')->label('Fecha y hora de entrega de ofertas'),
+                                    // la unidad requirente solo ve RUC/Cedula, razon social y fecha de entrega
+                                    ViewEntry::make('detalle_tabla')->hiddenLabel()->view('filament.infolists.oferta-detalle')->columnSpanFull()
+                                        ->visible(fn () => ! ServicioOferta::esSoloUnidad(auth()->user())),
+                                    TextEntry::make('total_texto')->label('Total del proceso')->columnSpanFull()
+                                        ->visible(fn () => ! ServicioOferta::esSoloUnidad(auth()->user())),
+                                    ViewEntry::make('zip')->hiddenLabel()->view('filament.infolists.oferta-zip')->columnSpanFull()
+                                        ->visible(fn () => ! ServicioOferta::esSoloUnidad(auth()->user())),
                                 ]),
                         ]),
                 ]),

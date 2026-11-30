@@ -78,6 +78,45 @@ class ServicioProceso
     /**
      * @param  array{documentos?: array<int>|null}  $opciones  documentos: ids con observaciones (solo "Remitir observaciones")
      */
+    /**
+     * Tras una devolucion la unidad remite las correcciones. Si el proceso ya tiene numero y un analista asignado,
+     * este recibe de nuevo el proceso (Para publicar) sin que el Jefe lo asigne otra vez.
+     */
+    private function publicarAlRemitirCorreccion(Proceso $proceso): void
+    {
+        $proceso = $proceso->fresh();
+        $rolId = Rol::where('codigo', 'COMPRAS_ANALISTA')->value('id');
+        $vigente = $proceso->codigo === null ? null
+            : $proceso->asignaciones()->where('rol_id', $rolId)->where('activo', true)->orderByDesc('id')->first();
+        $analista = $vigente ? User::find($vigente->user_id) : null;
+        if ($analista === null || ! $analista->activo) {
+            return; // sin analista asignado: lo asigna el Jefe como siempre
+        }
+
+        // "Autorizar publicacion" exige una asignacion de esta etapa: se renueva la del mismo analista
+        $proceso->asignaciones()->where('rol_id', $rolId)->where('activo', true)->update([
+            'activo' => false,
+            'fecha_fin' => DB::raw('GREATEST(now(), fecha_inicio)'),
+            'updated_at' => DB::raw('now()'),
+        ]);
+        AsignacionProceso::create([
+            'proceso_id' => $proceso->id,
+            'user_id' => $analista->id,
+            'rol_id' => $rolId,
+            'fase_id' => $proceso->estadoMacro?->fase_id ?? $vigente->fase_id,
+            'asignado_por' => $vigente->asignado_por,
+        ]);
+        DB::table('auditoria')->insert([
+            'user_id' => $analista->id,
+            'evento' => 'proceso.analista_habilitado_tras_correccion',
+            'entidad' => 'procesos',
+            'entidad_id' => $proceso->id,
+            'valores_nuevos' => json_encode(['analista_id' => $analista->id]),
+        ]);
+
+        $this->publicarAlAsignar($proceso->fresh(), $analista, null, 'La unidad requirente remitió las correcciones: se habilita al analista asignado para su publicación');
+    }
+
     /** Ejecuta $principal y despues $despues; devuelve lo del principal. */
     private function tras(callable $principal, callable $despues): mixed
     {
@@ -130,6 +169,9 @@ class ServicioProceso
                 $transicion->codigo === 'solicitar_correcciones'
                     => $documentos->registrarObservaciones($proceso, $usuario, $comentario, $opciones['documentos'] ?? null),
                 // validar documentacion: los documentos en revision quedan aprobados
+                // la unidad remite las correcciones de un proceso ya asignado: se habilita al analista sin esperar al Jefe
+                $transicion->codigo === 'remitir_correccion'
+                    => $this->publicarAlRemitirCorreccion($proceso),
                 $transicion->codigo === 'validar_documentacion'
                     => $this->tras(fn () => $documentos->aprobarDocumentos($proceso, $usuario), fn () => $this->retirarAnalista($proceso)),
                 default => null,
@@ -281,7 +323,7 @@ class ServicioProceso
      * a "Para publicar" y se genera su numero (PE-AILEP-AAAA-NNN). La accion queda registrada a nombre del analista
      * asignado, que es quien tiene el permiso, con un comentario que indica el origen automatico.
      */
-    private function publicarAlAsignar(Proceso $proceso, User $analista, User $jefe): void
+    private function publicarAlAsignar(Proceso $proceso, User $analista, ?User $jefe, ?string $comentario = null): void
     {
         $proceso->loadMissing('estadoProceso');
         if ($proceso->estadoProceso?->codigo !== 'LEGALIZADO' || $proceso->solicitudRemitida() === null) {
@@ -289,7 +331,7 @@ class ServicioProceso
         }
 
         $autorizar = TransicionProceso::where('codigo', 'autorizar_publicacion')->firstOrFail();
-        $this->aplicarTransicion($proceso, $autorizar, $analista, "{$jefe->name} asignó el proceso para su publicación");
+        $this->aplicarTransicion($proceso, $autorizar, $analista, $comentario ?? "{$jefe?->name} asignó el proceso para su publicación");
 
         $proceso = $proceso->fresh();
         if ($proceso->codigo === null) {

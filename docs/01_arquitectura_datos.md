@@ -708,3 +708,37 @@ El botón **Remitir ofertas** (Publicado → Para documentación) abre un formul
 - **Remitir certificaciones:** cada documento (POA, PAC, Presupuestaria, Autorización de gasto) admite varios PDF; al menos uno por documento.
 - **Para reapertura → unidad requirente:** nueva transición `reabrir_unidad` (permiso `procesos.reabrir_unidad`) y `cerrar_sin_reapertura` pasa al permiso `procesos.cerrar_sin_reapertura` (ambos de la unidad). «Reabrir proceso» abre un nuevo ciclo repitiendo el flujo del ciclo 1: memorando de solicitud de publicación (PDF, queda en Documentos), número del memorando, número de publicaciones y horas; la solicitud del ciclo anterior queda «devuelta» (historial) y el proceso pasa a Legalizado, donde el Jefe asigna al analista. «Cerrar sin reapertura» exige comentario y deja el proceso solo de lectura. `reabrir` (analista) queda solo para la devolución sin ofertas.
 - Requiere `migrate:fresh --seed`.
+
+## 39. Correcciones remitidas con analista ya asignado (Entrega E5y)
+
+- Si un proceso con número y analista asignado se devuelve a la unidad (`devolver_publicacion` o `devolver_legalizacion`) y la unidad remite las correcciones (`remitir_correccion`), el sistema renueva la asignación del mismo analista y ejecuta `autorizar_publicacion`: el proceso pasa a **Para publicar** sin que el Jefe lo asigne de nuevo y conserva su número.
+- Si no hay analista asignado (p. ej. el Jefe devolvió desde Legalizado antes de asignar), el Jefe asigna como siempre.
+- La reapertura (`reabrir_unidad`/`remitir_republicacion`) sigue pasando por la asignación del Jefe.
+- Auditoría `proceso.analista_habilitado_tras_correccion`. Sin cambios de esquema.
+
+## 40. No. SERCOP, reapertura desde el Memorando y ofertas con fecha de entrega y Necesidad por publicación (Entrega E5z)
+
+- **Usuarios:** nueva columna `users.no_sercop` (varchar(15), opcional, `CHECK` de 10 a 15 caracteres; migración `2026_11_30_000001_agregar_no_sercop_a_users`). Se digita en el formulario de usuarios y se ve (oculta por defecto) en el listado.
+- **Reabrir proceso (unidad):** el formulario empieza por el Memorando (PDF, número, publicaciones y horas) y después pide solo los documentos que el proceso aún no tiene (Distributivo, fichas, certificados, etc.); como se cargaron en el ciclo 1, normalmente no aparece ninguno.
+- **Ofertas:** `ofertas.fecha_entrega` (timestamptz) — «Fecha y hora de entrega de ofertas», obligatoria por oferta y digitada como la fecha de publicación. Al registrar las ofertas de una publicación (también con 0 ofertas) se carga, al final del formulario, la **Necesidad de Contratación Finalizada** (PDF legalizado); queda en `publicaciones.necesidad_finalizada_documento_id`. «Remitir ofertas» ya solo pide los dos memorandos de la comisión (el requisito de la BD sigue satisfecho con las Necesidades cargadas).
+- **Descargar ofertas (ZIP):** botón general del proceso (permiso `ofertas.ver`/`ofertas.registrar` y acceso al proceso; lo ve también la unidad requirente). `Ofertas-<código>.zip` contiene por publicación una carpeta `Publicación N` (con `Ciclo C/` por delante si hubo más de un ciclo) con `Necesidad_de_Contratacion_Finalizada.pdf` en la raíz y una carpeta `oferta_<ruc>_<razón social>` por oferta con sus documentos. Una publicación sin ofertas solo exporta su Necesidad. Auditoría `proceso.ofertas_zip_descargado`.
+- Requiere `php artisan migrate:fresh --seed` (cambia el esquema SQL y la migración de usuarios).
+
+## 41. Designación de comisión en dos pasos y Validación de firmas en la devolución (Entrega E6a)
+
+- **No. SERCOP:** el campo del formulario de usuarios queda sin leyenda ni texto de ayuda (siguen vigentes el mínimo de 10 y el máximo de 15 caracteres).
+- **Nuevo estado `EN_DESIGNACION_COMISION`** («En designación de comisión»). Antes de remitir a la comisión el analista asignado hace dos pasos:
+  1. **Solicitar designación de comisión** (`solicitar_designacion_comision`, Publicado → En designación de comisión): registra solo el *Memorando de Solicitud de la Designación de la Comisión* (PDF legalizado). Requiere la decisión de ofertas «remitir» y la Necesidad finalizada de las publicaciones.
+  2. **Remitir ofertas** (`remitir_ofertas`, ahora En designación de comisión → En comisión técnica, fase Precontractual): registra el *Memorando de Designación de la Comisión* y continúa el flujo de siempre (se crea el usuario de la comisión). Solo cuando la designación sugerida es **Comisión Técnica + Financiero + Jurídico** se pueden adjuntar **varios** memorandos de designación; en los demás casos, uno.
+  Auditoría: `proceso.designacion_comision_solicitada` y `proceso.ofertas_remitidas` (con el número de memorandos). El aviso de designación sugerida se muestra también en el nuevo estado.
+- **Comisión Técnica, informe de devolución:** ahora pide tres PDF: Memorando de remisión de informe, Informe de Recomendación de Devolución de Expediente y **Validación de firmas** (`VALIDACION_FIRMAS_INFORME`, ya usado en el informe de selección). La base lo exige en `remitir_informe_devolucion`.
+- Requiere `php artisan migrate:fresh --seed` (cambia el esquema SQL; no hay migración nueva).
+
+## 42. Ajustes de Comisión Técnica, validación de fechas de entrega y vista de ofertas para la unidad (Entrega E6b)
+
+- **Comisión Técnica sin cambio de clave obligatorio:** el usuario creado al remitir las ofertas conserva la clave generada (`debe_cambiar_clave = false`). La pantalla «Cambiar clave» y su middleware se mantienen para quien tenga la marca activa.
+- **Orden de botones:** en la vista de la Comisión, «Remitir Informe» aparece primero y, a su derecha, «Descargar ofertas (ZIP)».
+- **Remitir Informe:** en ambos tipos de informe hay un campo opcional «Otros documentos» (varios PDF); se guardan como documentos de tipo `OTROS` creados por la comisión (no entran en el ZIP de la Fase Preparatoria).
+- **Fecha y hora de entrega de ofertas:** debe ser **mayor o igual** a la fecha de publicación y **menor o igual** a la fecha límite de la publicación (extremos válidos). El formulario muestra el rango permitido.
+- **Unidad requirente:** al registrarse las ofertas solo ve RUC/Cédula, Razón Social y Fecha y hora de entrega; no ve precios, detalle ni total, y no puede descargar ofertas (ni por oferta ni «Descargar ofertas (ZIP)»; las rutas responden 403). Regla: rol `UNIDAD_REQUIRENTE` sin rol de Compras, Comisión ni Admin (`ServicioOferta::esSoloUnidad`).
+- No hay cambios de esquema ni migraciones.

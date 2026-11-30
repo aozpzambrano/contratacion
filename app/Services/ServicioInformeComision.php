@@ -14,7 +14,7 @@ use Throwable;
 /**
  * "Remitir Informe": el usuario de la Comision Tecnica del proceso elige el tipo de informe y carga un PDF por
  * cada documento. La BD exige los documentos legalizados segun la transicion:
- *  - Devolucion de expediente (-> Para reapertura): memorando de remision + informe de devolucion.
+ *  - Devolucion de expediente (-> Para reapertura): memorando de remision + informe de devolucion + validacion de firmas.
  *  - Seleccion de proveedor (-> Aprobado): memorando de remision + informe + acta de recepcion de ofertas + validacion de firmas.
  * Al terminar, el usuario de la comision sigue activo y asignado solo para consultar (ver ServicioDocumento).
  */
@@ -29,6 +29,7 @@ class ServicioInformeComision
         self::DEVOLUCION => [
             'memorando' => ['MEMORANDO_REMISION_INFORME', 'Memorando de remisión de informe'],
             'informe' => ['INFORME_RECOMENDACION_DEVOLUCION', 'Informe de Recomendación de Devolución de Expediente'],
+            'firmas' => ['VALIDACION_FIRMAS_INFORME', 'Validación de firmas'],
         ],
         self::SELECCION => [
             'memorando' => ['MEMORANDO_REMISION_INFORME', 'Memorando de remisión de informe'],
@@ -59,10 +60,12 @@ class ServicioInformeComision
 
     /**
      * @param  array<string, array{0: string, 1: string}>  $archivos  campo => [ruta temporal, nombre original]
+     * @param  array<int, array{0: string, 1: string}>  $otros  "Otros documentos" opcionales: lista de [ruta temporal, nombre original]
      */
-    public function remitir(Proceso $proceso, User $usuario, string $tipoInforme, array $archivos): void
+    public function remitir(Proceso $proceso, User $usuario, string $tipoInforme, array $archivos, array $otros = []): void
     {
-        $temporales = collect($archivos)->map(fn ($a) => $a[0] ?? '')->filter()->values()->all();
+        $otros = array_values(array_filter($otros, fn ($a) => ! empty($a[0])));
+        $temporales = collect($archivos)->map(fn ($a) => $a[0] ?? '')->merge(array_column($otros, 0))->filter()->values()->all();
 
         try {
             if (! $this->puedeRemitir($proceso, $usuario)) {
@@ -80,11 +83,21 @@ class ServicioInformeComision
                     ?? throw new DomainException("El tipo de documento {$codigo} no está disponible.");
             }
 
-            DB::transaction(function () use ($proceso, $usuario, $tipoInforme, $definicion, $archivos, $tipos) {
+            $tipoOtros = $otros === [] ? null : (TipoDocumento::where('codigo', 'OTROS')->where('activo', true)->first()
+                ?? throw new DomainException('El tipo de documento Otros no está disponible.'));
+
+            DB::transaction(function () use ($proceso, $usuario, $tipoInforme, $definicion, $archivos, $tipos, $otros, $tipoOtros) {
                 $registrados = [];
                 foreach ($definicion as $campo => [$codigo]) {
                     $registrados[$campo] = $this->documentos->registrarLegalizadoDirecto(
                         $proceso, $tipos[$campo], null, $archivos[$campo][0], $archivos[$campo][1] ?? basename($archivos[$campo][0]), $usuario, 'registrar_legalizado'
+                    );
+                }
+
+                foreach ($otros as [$ruta, $nombre]) {
+                    $nombre = $nombre ?: basename($ruta);
+                    $this->documentos->registrarLegalizadoDirecto(
+                        $proceso, $tipoOtros, pathinfo($nombre, PATHINFO_FILENAME), $ruta, $nombre, $usuario, 'registrar_legalizado'
                     );
                 }
 
@@ -105,7 +118,7 @@ class ServicioInformeComision
                     'evento' => 'proceso.informe_comision_remitido',
                     'entidad' => 'procesos',
                     'entidad_id' => $proceso->id,
-                    'valores_nuevos' => json_encode(['tipo' => $tipoInforme, 'documentos' => array_column($definicion, 0)]),
+                    'valores_nuevos' => json_encode(['tipo' => $tipoInforme, 'documentos' => array_column($definicion, 0), 'otros' => count($otros)]),
                 ]);
 
                 DB::select('select aplicar_transicion_proceso(?, ?, ?, ?)', [$proceso->id, self::TRANSICIONES[$tipoInforme], $usuario->id, $motivo]);

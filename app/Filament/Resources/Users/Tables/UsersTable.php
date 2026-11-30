@@ -19,6 +19,7 @@ class UsersTable
                 TextColumn::make('cedula')->label('Cédula')->searchable(),
                 TextColumn::make('cargo')->label('Cargo')->searchable()->toggleable(),
                 TextColumn::make('unidad')->label('Unidad')->searchable()->toggleable(),
+                TextColumn::make('no_sercop')->label('No. SERCOP')->searchable()->toggleable(),
                 TextColumn::make('roles.nombre')->label('Roles')->badge(),
                 IconColumn::make('activo')->label('Activo')->boolean(),
                 TextColumn::make('created_at')->label('Creado')->dateTime('d/m/Y H:i')->sortable()

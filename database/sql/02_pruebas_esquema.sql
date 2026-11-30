@@ -303,22 +303,22 @@ BEGIN
     INSERT INTO ofertas (proceso_id,publicacion_id,proveedor_id,estado_oferta_id,creado_por)
         VALUES (v_p,v_pub1,v_prov[1],v_est_oferta,u_ca) RETURNING id INTO v_tmp; v_of[1] := v_tmp;
     INSERT INTO oferta_items (proceso_id,oferta_id,proceso_item_id,precio_unitario) VALUES (v_p,v_of[1],v_it1,0.55),(v_p,v_of[1],v_it2,0.55);
-    -- remitir ofertas exige la Necesidad de contratacion finalizada y los dos memorandos de la comision, legalizados
-    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_ofertas',u_ca),'Faltan documentos requeridos');
+    -- solicitar la designacion exige la Necesidad de contratacion finalizada y los dos memorandos de la comision, legalizados
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'solicitar_designacion_comision',u_ca),'Faltan documentos requeridos');
     FOR i IN 1..3 LOOP
         v_tmp := pg_temp.cargar_documento(v_p, CASE i WHEN 1 THEN 'NECESIDAD_CONTRATACION_FINALIZADA' WHEN 2 THEN 'MEMORANDO_SOLICITUD_DESIGNACION_COMISION' ELSE 'MEMORANDO_DESIGNACION_COMISION' END, u_ca);
         PERFORM aplicar_transicion_documento(v_tmp,'registrar_sin_revision',u_ca);
         IF i = 1 THEN
-            PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_ofertas',u_ca),'Faltan documentos requeridos');
+            PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'solicitar_designacion_comision',u_ca),'Faltan documentos requeridos');
         END IF;
         PERFORM aplicar_transicion_documento(v_tmp,'registrar_legalizado',u_ca);
     END LOOP;
     -- las decisiones del flujo solo existen despues de registrar las ofertas de la ultima publicacion
-    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_ofertas',u_cj),'Aun no se registraron las ofertas');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'solicitar_designacion_comision',u_cj),'Aun no se registraron las ofertas');
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'republicar',u_ca),'Aun no se registraron las ofertas');
     UPDATE publicaciones SET ofertas_registradas_en = now() WHERE id = v_pub1;
     PERFORM pg_temp.verifica(decision_ofertas_proceso(v_p)='republicar','1 oferta y 1 de 2 publicaciones: republicar');
-    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_ofertas',u_cj),'La decision del flujo de ofertas');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'solicitar_designacion_comision',u_cj),'La decision del flujo de ofertas');
     PERFORM aplicar_transicion_proceso(v_p,'republicar',u_ca);
     INSERT INTO publicaciones (proceso_id,secuencia,codigo_nc,fecha_publicacion,fecha_limite)
         VALUES (v_p,2,'NC-1798194964001-2026-00002',now(),now()+interval '1 day') RETURNING id INTO v_pub2;
@@ -336,6 +336,11 @@ BEGIN
     PERFORM pg_temp.verifica(decision_ofertas_proceso(v_p)='remitir','3 ofertas en total: remitir');
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'republicar',u_ca),'La decision del flujo de ofertas');
     PERFORM pg_temp.falla(format('INSERT INTO oferta_items (proceso_id,oferta_id,proceso_item_id,precio_unitario) VALUES (%s,%s,%s,1)',v_p,v_of[1],v_it1),'unique');
+    -- primero se solicita la designacion (Memorando de solicitud ya legalizado) y luego se remite
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_ofertas',u_cj),'no esta permitida desde el estado actual');
+    PERFORM aplicar_transicion_proceso(v_p,'solicitar_designacion_comision',u_cj);
+    PERFORM pg_temp.verifica((SELECT ep.codigo FROM procesos p JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='EN_DESIGNACION_COMISION',
+        'solicitar designacion deja el proceso En designacion de comision');
     PERFORM aplicar_transicion_proceso(v_p,'remitir_ofertas',u_cj);
     PERFORM pg_temp.verifica((SELECT ep.codigo||'/'||em.codigo FROM procesos p JOIN estados_proceso ep ON ep.id=p.estado_proceso_id
         JOIN estados_macro em ON em.id=p.estado_macro_id WHERE p.id=v_p)='EN_COMISION/PRECONTRACTUAL',
@@ -398,8 +403,8 @@ BEGIN
     PERFORM pg_temp.verifica((SELECT em.codigo||'/'||ep.codigo FROM procesos p JOIN estados_macro em ON em.id=p.estado_macro_id
         JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='FINALIZADO/CIERRE',
         'flujo completo hasta FINALIZADO/CIERRE');
-    PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso WHERE proceso_id=v_p)=19,
-        'historial del proceso con 17 movimientos y el documento eliminado');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso WHERE proceso_id=v_p)=20,
+        'historial del proceso con 18 movimientos y el documento eliminado');
     PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso h JOIN transiciones_proceso t ON t.id=h.transicion_id
         WHERE h.proceso_id=v_p AND t.codigo='eliminar_documento' AND h.comentario LIKE 'Documento eliminado:%Motivo: Se reemplaza')=1,
         'el documento eliminado queda en el historial del proceso');

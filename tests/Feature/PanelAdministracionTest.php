@@ -58,6 +58,28 @@ class PanelAdministracionTest extends TestCase
         $this->assertTrue($usuario->tieneRol('COMPRAS_ANALISTA'));
     }
 
+    public function test_no_sercop_es_opcional_y_exige_de_10_a_15_caracteres(): void
+    {
+        $this->actingAs(User::factory()->conRoles('ADMIN')->create());
+        $datos = fn (array $extra) => $extra + [
+            'name' => 'Beto Prueba', 'email' => 'beto@ejemplo.local', 'password' => 'clave-segura-1', 'activo' => true,
+        ];
+
+        foreach (['123456789', '1234567890123456'] as $invalido) {
+            Livewire::test(CreateUser::class)->fillForm($datos(['no_sercop' => $invalido]))->call('create')
+                ->assertHasFormErrors(['no_sercop']);
+        }
+        $this->assertNull(User::where('email', 'beto@ejemplo.local')->first());
+
+        Livewire::test(CreateUser::class)->fillForm($datos(['no_sercop' => 'SERCOP-12345']))->call('create')
+            ->assertHasNoFormErrors();
+        $this->assertSame('SERCOP-12345', User::where('email', 'beto@ejemplo.local')->firstOrFail()->no_sercop);
+
+        Livewire::test(CreateUser::class)->fillForm($datos(['email' => 'cris@ejemplo.local', 'no_sercop' => null]))->call('create')
+            ->assertHasNoFormErrors();
+        $this->assertNull(User::where('email', 'cris@ejemplo.local')->firstOrFail()->no_sercop);
+    }
+
     public function test_un_rol_de_sistema_no_se_puede_eliminar(): void
     {
         $admin = User::factory()->conRoles('ADMIN')->create();

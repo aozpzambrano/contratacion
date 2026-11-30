@@ -21,3 +21,9 @@ Route::get('/ofertas/{oferta}/descargar-zip', \App\Http\Controllers\DescargaOfer
     ->whereNumber('oferta')
     ->middleware('web')
     ->name('ofertas.descargar_zip');
+
+// ZIP general de las ofertas del proceso (por publicacion).
+Route::get('/procesos/{proceso}/ofertas/descargar-zip', \App\Http\Controllers\DescargaOfertasProcesoZipController::class)
+    ->whereNumber('proceso')
+    ->middleware('web')
+    ->name('procesos.ofertas_zip');

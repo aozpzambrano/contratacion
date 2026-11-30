@@ -303,4 +303,16 @@ class RevisionDocumentosTest extends TestCase
         $this->assertSame('APROBADO', $this->estado($this->informe));
         $this->assertSame('APROBADO', $this->estado($this->especificaciones));
     }
+
+    public function test_al_validar_el_analista_vuelve_al_listado_porque_pierde_el_proceso(): void
+    {
+        $this->actingAs($this->analista);
+
+        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
+            ->callAction('transicion_validar_documentacion')
+            ->assertHasNoActionErrors()
+            ->assertRedirect(\App\Filament\Resources\Procesos\ProcesoResource::getUrl('index'));
+
+        $this->assertSame('PARA_LEGALIZAR', $this->estadoProceso());
+    }
 }

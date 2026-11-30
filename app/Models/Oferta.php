@@ -10,6 +10,11 @@ class Oferta extends Model
 {
     protected $table = 'ofertas';
 
+    protected function casts(): array
+    {
+        return ['fecha_presentacion' => 'datetime', 'fecha_entrega' => 'datetime'];
+    }
+
     public function proveedor(): BelongsTo
     {
         return $this->belongsTo(Proveedor::class, 'proveedor_id');
