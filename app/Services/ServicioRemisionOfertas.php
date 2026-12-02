@@ -20,7 +20,8 @@ use Throwable;
  *  1. "Solicitar designacion de comision" (Publicado -> En designacion de comision): registra el Memorando de solicitud
  *     de la designacion de la comision (PDF legalizado).
  *  2. "Remitir ofertas" (En designacion de comision -> En comision tecnica): registra el Memorando de designacion de la
- *     comision (PDF legalizado; varios solo si la designacion sugerida es Comision + Financiero + Juridico).
+ *     comision (PDF legalizado; varios solo si la designacion sugerida es Comision + Financiero + Juridico) y el Acta de
+ *     Constancia de Recepcion de Proformas (PDF legalizado, obligatoria).
  * La Necesidad de Contratacion Finalizada ya se cargo por publicacion al registrar las ofertas (ServicioOferta).
  * La BD exige los documentos legalizados y que la decision del flujo sea "remitir".
  *
@@ -34,6 +35,9 @@ class ServicioRemisionOfertas
     public const TIPO_MEMO_SOLICITUD = 'MEMORANDO_SOLICITUD_DESIGNACION_COMISION';
 
     public const TIPO_MEMO_DESIGNACION = 'MEMORANDO_DESIGNACION_COMISION';
+
+    /** Acta de Constancia de Recepcion de Proformas (PDF legalizado; se descarga generada desde ServicioActaProformas). */
+    public const TIPO_ACTA_PROFORMAS = 'ACTA_RECEPCION_PROFORMAS';
 
     /** Texto informativo por tipo de designacion (codigo de tipos_designacion). */
     public const MENSAJES_DESIGNACION = [
@@ -109,12 +113,16 @@ class ServicioRemisionOfertas
         return ['monto' => (float) $monto, 'codigo' => $tipo->codigo, 'nombre' => self::MENSAJES_DESIGNACION[$tipo->codigo]];
     }
 
-    /** El aviso se muestra al Jefe/Analista de Compras con las ofertas registradas y antes de remitirlas. */
+    /**
+     * El aviso "Designacion sugerida" se muestra solo cuando corresponde "Solicitar designacion de comision":
+     * proceso Publicado, ofertas registradas y decision "remitir". No antes (faltan ofertas o publicaciones) ni despues.
+     */
     public function puedeVerAviso(Proceso $proceso, User $usuario): bool
     {
-        return in_array($proceso->estadoProceso?->codigo, ['PUBLICADO', 'EN_DESIGNACION_COMISION'], true)
+        return $proceso->estadoProceso?->codigo === 'PUBLICADO'
             && ($usuario->tieneRol('COMPRAS_JEFE') || $usuario->tieneRol('COMPRAS_ANALISTA'))
-            && $this->ofertas->ofertasRegistradas($proceso);
+            && $this->ofertas->ofertasRegistradas($proceso)
+            && $this->ofertas->puedeRemitir($proceso);
     }
 
     /**
@@ -166,12 +174,15 @@ class ServicioRemisionOfertas
      *                                  Comision + Financiero + Juridico, una lista de pares
      * @return array{usuario: string, nombre: string, clave: string} credenciales de la Comision Tecnica (la clave se muestra una sola vez)
      */
-    public function remitir(Proceso $proceso, User $usuario, array $memoDesignacion): array
+    /**
+     * @param  array{0?: string, 1?: string}  $acta  Acta de Constancia de Recepcion de Proformas: [ruta temporal, nombre original]
+     */
+    public function remitir(Proceso $proceso, User $usuario, array $memoDesignacion, array $acta = []): array
     {
         $memorandos = isset($memoDesignacion[0]) && is_string($memoDesignacion[0])
             ? [$memoDesignacion]
             : array_values(array_filter($memoDesignacion, fn ($m) => ! empty($m[0])));
-        $temporales = array_column($memorandos, 0);
+        $temporales = array_merge(array_column($memorandos, 0), [$acta[0] ?? '']);
 
         try {
             if (! $this->puedeRemitir($proceso, $usuario)) {
@@ -183,22 +194,28 @@ class ServicioRemisionOfertas
             if (count($memorandos) > 1 && ! $this->admiteVariosMemorandosDesignacion($proceso)) {
                 throw new DomainException('Solo se admiten varios Memorandos de Designación cuando la designación es Comisión Técnica + Financiero + Jurídico.');
             }
+            if (empty($acta[0])) {
+                throw new DomainException('Cargue el Acta de Constancia de Recepción de Proformas (PDF legalizado).');
+            }
 
             $transicion = $this->transicion($proceso, $usuario);
             $tipo = $this->tipo(self::TIPO_MEMO_DESIGNACION);
+            $tipoActa = $this->tipo(self::TIPO_ACTA_PROFORMAS);
 
             $credenciales = null;
-            DB::transaction(function () use ($proceso, $usuario, $transicion, $tipo, $memorandos, &$credenciales) {
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $tipo, $tipoActa, $memorandos, $acta, &$credenciales) {
                 foreach ($memorandos as $archivo) {
                     $this->documentos->registrarLegalizadoDirecto($proceso, $tipo, null, $archivo[0], $archivo[1] ?? basename($archivo[0]), $usuario, 'registrar_legalizado');
                 }
+
+                $this->documentos->registrarLegalizadoDirecto($proceso, $tipoActa, null, $acta[0], $acta[1] ?? basename($acta[0]), $usuario, 'registrar_legalizado');
 
                 DB::table('auditoria')->insert([
                     'user_id' => $usuario->id,
                     'evento' => 'proceso.ofertas_remitidas',
                     'entidad' => 'procesos',
                     'entidad_id' => $proceso->id,
-                    'valores_nuevos' => json_encode(['documentos' => [self::TIPO_MEMO_DESIGNACION], 'memorandos' => count($memorandos)]),
+                    'valores_nuevos' => json_encode(['documentos' => [self::TIPO_MEMO_DESIGNACION, self::TIPO_ACTA_PROFORMAS], 'memorandos' => count($memorandos)]),
                 ]);
 
                 // La BD comprueba la decision del flujo y que los documentos esten legalizados.

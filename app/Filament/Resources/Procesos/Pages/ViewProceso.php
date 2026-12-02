@@ -4,8 +4,11 @@ namespace App\Filament\Resources\Procesos\Pages;
 
 use App\Filament\Resources\Procesos\ProcesoResource;
 use App\Models\Proceso;
+use App\Models\Proveedor;
 use App\Models\TransicionProceso;
 use App\Models\User;
+use App\Services\ServicioActaProformas;
+use App\Services\ServicioCheckList;
 use App\Services\ServicioDevolucionSinOfertas;
 use App\Services\ServicioDocumento;
 use App\Services\ServicioDocumentoFijo;
@@ -13,6 +16,7 @@ use App\Services\ServicioLegalizacion;
 use App\Services\ServicioOferta;
 use App\Services\ServicioPublicacion;
 use App\Services\ServicioProceso;
+use App\Services\ServicioProveedor;
 use App\Services\ServicioEnvioRevision;
 use App\Services\ServicioInformeComision;
 use App\Services\ServicioRemisionCertificaciones;
@@ -23,6 +27,7 @@ use Filament\Actions\ActionGroup;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\DateTimePicker;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
@@ -34,10 +39,22 @@ use Filament\Resources\Pages\ViewRecord;
 use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
+use Livewire\Attributes\On;
 
 class ViewProceso extends ViewRecord
 {
     protected static string $resource = ProcesoResource::class;
+
+    /**
+     * Tras la primera descarga del acta la pagina se vuelve a pedir sola: los botones del encabezado se calculan al
+     * cargar el componente, asi que sin esta nueva peticion "Solicitar designacion de comision" no aparecia hasta recargar.
+     */
+    #[On('acta-descargada')]
+    #[On('checklist-descargado')]
+    public function actaDescargada(): void
+    {
+        // la sola peticion de Livewire vuelve a evaluar getHeaderActions()
+    }
 
     protected function getHeaderActions(): array
     {
@@ -64,16 +81,24 @@ class ViewProceso extends ViewRecord
             // Decisiones del flujo, solo despues de registrar las ofertas de la ultima publicacion (las calcula la BD):
             // "Remitir ofertas", "Publicar" de nuevo o devolver el expediente (formulario propio, ver mas abajo).
             if ($transicion->codigo === ServicioRemisionOfertas::TRANSICION_SOLICITUD) {
+                // Primero se descarga el Acta de Recepcion de Proformas (color del tema, sola); despues se habilita
+                // "Solicitar designacion de comision" al inicio y la descarga queda a su derecha, transparente.
                 if (app(ServicioRemisionOfertas::class)->puedeSolicitarDesignacion($proceso, $usuario)) {
-                    $acciones[] = $this->accionSolicitarDesignacion($proceso, $usuario);
+                    $descargada = app(ServicioActaProformas::class)->descargadaEnCiclo($proceso);
+                    if ($descargada) {
+                        $acciones[] = $this->accionSolicitarDesignacion($proceso, $usuario);
+                    }
+                    $acciones[] = $this->accionDescargarActaProformas($proceso, $usuario, $descargada);
                 }
 
                 continue;
             }
             if ($transicion->codigo === 'remitir_ofertas') {
-                // Remitir ofertas pide el Memorando de designacion de la comision: formulario propio
+                // Remitir ofertas pide el Memorando de designacion y el Acta de recepcion de proformas legalizada
+                // (el acta se descargo antes de solicitar la designacion; se puede volver a descargar).
                 if (app(ServicioRemisionOfertas::class)->puedeRemitir($proceso, $usuario)) {
                     $acciones[] = $this->accionRemitirOfertas($proceso, $usuario);
+                    $acciones[] = $this->accionDescargarActaProformas($proceso, $usuario, true);
                 }
 
                 continue;
@@ -91,7 +116,21 @@ class ViewProceso extends ViewRecord
                 continue;
             }
 
-            // La unidad registra las cuatro certificaciones (formulario propio)
+            // Aprobado: el analista descarga el Check List y despues agrega los documentos del proceso
+            if ($transicion->codigo === ServicioCheckList::TRANSICION) {
+                $checklist = app(ServicioCheckList::class);
+                if ($checklist->puedeDescargar($proceso, $usuario)) {
+                    $descargado = $checklist->descargado($proceso);
+                    if ($descargado) {
+                        $acciones[] = $this->accionAgregarDocumentos($proceso, $usuario);
+                    }
+                    $acciones[] = $this->accionDescargarCheckList($proceso, $usuario, $descargado);
+                }
+
+                continue;
+            }
+
+            // La unidad registra Stock de Bodega y las cuatro certificaciones (formulario propio)
             if ($transicion->codigo === ServicioRemisionCertificaciones::TRANSICION) {
                 $acciones[] = $this->accionRemitirCertificaciones($proceso, $usuario);
 
@@ -186,7 +225,7 @@ class ViewProceso extends ViewRecord
             $acciones[] = $this->accionDevolverSinOfertas($proceso, $usuario);
         }
 
-        // Documentos fijos del tipo de proceso (reglamento, orden de compra, anexos) para Compras
+        // Documentos para publicar (fijos) del tipo de proceso (reglamento, orden de compra, anexos) para Compras
         $fijos = app(ServicioDocumentoFijo::class);
         if ($fijos->puedeVer($proceso, $usuario)) {
             $descargas = [];
@@ -198,7 +237,7 @@ class ViewProceso extends ViewRecord
             }
             if ($descargas !== []) {
                 $acciones[] = ActionGroup::make($descargas)
-                    ->label('Documentos fijos')
+                    ->label('Documentos para publicar')
                     ->icon('heroicon-o-folder-open')
                     ->button()
                     ->color('gray');
@@ -217,7 +256,7 @@ class ViewProceso extends ViewRecord
         if ($p === null) {
             return null;
         }
-        $zona = config('app.timezone');
+        $zona = config('app.zona_usuario');
         $formato = fn ($f) => \Illuminate\Support\Carbon::parse($f)->setTimezone($zona)->format('d/m/Y H:i');
 
         return 'Entre la publicación ('.$formato($p->fecha_publicacion).') y la fecha límite ('.$formato($p->fecha_limite).'), inclusive.';
@@ -274,14 +313,51 @@ class ViewProceso extends ViewRecord
                     ->itemLabel(fn (array $state) => filled($state['razon_social'] ?? null) ? $state['razon_social'] : 'Oferta')
                     ->columns(2)
                     ->schema([
-                        TextInput::make('identificacion')->label('RUC / Cédula')->maxLength(13)->required(),
-                        TextInput::make('razon_social')->label('Razón Social')->maxLength(250)->required(),
+                        // Al completar el RUC/cedula de un proveedor registrado se completa la razon social
+                        TextInput::make('identificacion')
+                            ->label('RUC / Cédula')
+                            ->maxLength(13)
+                            ->required()
+                            ->live(onBlur: true)
+                            ->afterStateUpdated(function ($state, Set $set) {
+                                if ($p = app(ServicioProveedor::class)->porRuc($state)) {
+                                    $set('razon_social', $p->razon_social);
+                                }
+                            }),
+                        TextInput::make('razon_social')
+                            ->label('Razón Social')
+                            ->maxLength(250)
+                            ->required()
+                            // si el proveedor ya esta registrado su razon social no se digita: se corrige en el modulo Proveedores
+                            ->readOnly(fn (Get $get): bool => app(ServicioProveedor::class)->porRuc($get('identificacion')) !== null)
+                            ->helperText(fn (Get $get): ?string => app(ServicioProveedor::class)->porRuc($get('identificacion')) !== null
+                                ? 'Proveedor registrado. Para corregir sus datos solicite al Jefe de Compras.' : null),
                         DateTimePicker::make('fecha_entrega')
                             ->label('Fecha y hora de entrega de ofertas')
                             ->helperText($this->rangoEntrega($proceso))
                             ->native()
                             ->seconds(false)
-                            ->required(),
+                            ->required()
+                            // se valida en el mismo modal, al salir del campo y al enviar
+                            ->live(onBlur: true)
+                            ->afterStateUpdated(fn ($livewire, DateTimePicker $component) => $livewire->validateOnly($component->getStatePath()))
+                            ->rule(fn () => function (string $attribute, mixed $value, \Closure $fail) use ($proceso) {
+                                if (blank($value)) {
+                                    return;
+                                }
+                                // el valor digitado esta en la zona del usuario; el servicio compara en la zona de la aplicacion
+                                try {
+                                    $enApp = \Illuminate\Support\Carbon::parse((string) $value, config('app.zona_usuario'))
+                                        ->setTimezone(config('app.timezone'))->format('Y-m-d H:i:s');
+                                } catch (\Throwable) {
+                                    $fail('Ingrese la fecha y hora de entrega de la oferta.');
+
+                                    return;
+                                }
+                                if ($mensaje = app(ServicioOferta::class)->errorFechaEntrega($proceso, $enApp)) {
+                                    $fail($mensaje);
+                                }
+                            }),
                         Repeater::make('precios')
                             ->label('Precio unitario por ítem')
                             ->addable(false)->deletable(false)->reorderable(false)
@@ -427,6 +503,22 @@ class ViewProceso extends ViewRecord
             ->storeFileNamesIn('nombre_distributivo')
             ->required($distributivoPendiente);
 
+        // Personal para Designacion: un solo archivo PDF, Word o Excel; obligatorio en cada remision y en cada reapertura
+        $campoPersonal = FileUpload::make('personal_designacion')
+            ->label('Personal para Designación (PDF, Word o Excel; un solo archivo)')
+            ->disk(ServicioDocumento::DISCO)
+            ->directory('temporal')
+            ->visibility('private')
+            ->acceptedFileTypes([
+                'application/pdf',
+                'application/msword',
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'application/vnd.ms-excel',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ])
+            ->storeFileNamesIn('nombre_personal_designacion')
+            ->required();
+
         // Fichas tecnicas, certificados, etc. (varios archivos por tipo); solo los que aun no se han cargado
         foreach ($adicionales->where('codigo', '!=', ServicioLegalizacion::TIPO_DISTRIBUTIVO) as $tipo) {
             $campos[] = FileUpload::make("adicional_{$tipo->id}")
@@ -439,6 +531,7 @@ class ViewProceso extends ViewRecord
                 ->storeFileNamesIn("nombre_adicional_{$tipo->id}")
                 ->required();
         }
+        // Va justo antes del Memorando de solicitud de publicacion (tambien al reabrir)
         // Al reabrir, el formulario empieza por el Memorando y despues pide los documentos (incluido el Distributivo)
         $bloqueDocumentos = $campos;
         $campos = [];
@@ -470,7 +563,7 @@ class ViewProceso extends ViewRecord
                 ->required(fn (Get $get) => (int) $get('numero_publicaciones') >= $n);
         }
 
-        $campos = $reapertura ? array_merge($campos, $bloqueDocumentos) : array_merge($bloqueDocumentos, $campos);
+        $campos = $reapertura ? array_merge([$campoPersonal], $campos, $bloqueDocumentos) : array_merge($bloqueDocumentos, [$campoPersonal], $campos);
 
         return Action::make($reapertura ? 'transicion_reabrir_unidad' : 'transicion_remitir_legalizados')
             ->label($reapertura ? 'Reabrir proceso' : 'Remitir documentos legalizados')
@@ -502,13 +595,15 @@ class ViewProceso extends ViewRecord
                     $distributivos[] = [(string) $ruta, (string) ($nombresDistributivo[$ruta] ?? basename((string) $ruta))];
                 }
 
+                $personal = $archivo('personal_designacion');
+
                 $horas = [];
                 for ($n = 1; $n <= (int) $data['numero_publicaciones']; $n++) {
                     $horas[] = $data["horas_{$n}"] ?? null;
                 }
 
                 $this->ejecutar(fn () => app(ServicioLegalizacion::class)->remitir(
-                    $proceso, $usuario, $legalizados, $archivo('memorando'), (string) $data['numero_memorando'], $horas, $extras, $distributivos
+                    $proceso, $usuario, $legalizados, $archivo('memorando'), (string) $data['numero_memorando'], $horas, $extras, $distributivos, $personal
                 ), $reapertura ? 'Proceso reabierto: nuevo ciclo remitido a Compras' : 'Documentos legalizados remitidos a Compras');
             });
     }
@@ -532,7 +627,7 @@ class ViewProceso extends ViewRecord
             ->label('Solicitar designación de comisión')
             ->icon('heroicon-o-document-text')
             ->modalHeading('Solicitar designación de comisión')
-            ->modalDescription('Cargue el Memorando de Solicitud de la Designación de la Comisión (PDF legalizado). El proceso pasa a «En designación de comisión».')
+            ->modalDescription('Cargue el Memorando de Solicitud de la Designación de la Comisión (PDF legalizado). El proceso pasa a «En designación de comisión». Recuerde que el Acta de Recepción de Proformas se carga legalizada al remitir las ofertas.')
             ->modalSubmitActionLabel('Registrar')
             ->schema([
                 $this->campoPdf('memo_solicitud', 'Memorando de Solicitud de la Designación de la Comisión (PDF)'),
@@ -548,6 +643,37 @@ class ViewProceso extends ViewRecord
      * Paso 2 del analista: registra el Memorando de designacion de la comision y remite a la comision. Solo cuando la
      * designacion sugerida es Comision + Financiero + Juridico se pueden adjuntar varios memorandos.
      */
+    /** Descarga el PDF "Acta de Constancia de Recepcion de Proformas"; se bloquea con aviso si faltan cargo o No. SERCOP del usuario. */
+    private function accionDescargarActaProformas(Proceso $proceso, User $usuario, bool $descargada = false): Action
+    {
+        $accion = Action::make('descargar_acta_proformas')
+            ->label('Descargar Acta de Recepción de Proformas')
+            ->icon('heroicon-o-document-arrow-down')
+            ->action(function () use ($proceso, $usuario) {
+                $servicio = app(ServicioActaProformas::class);
+                $yaDescargada = $servicio->descargadaEnCiclo($proceso);
+                try {
+                    $pdf = $servicio->generar($proceso, $usuario);
+                } catch (DomainException $e) {
+                    Notification::make()->title('No se puede descargar el acta')->body($e->getMessage())->danger()->send();
+
+                    return null;
+                }
+
+                // Primera descarga del ciclo: refresca la pantalla para mostrar el boton que se habilita
+                if (! $yaDescargada) {
+                    $this->dispatch('acta-descargada');
+                }
+
+                return response()->streamDownload(function () use ($pdf) {
+                    echo $pdf;
+                }, $servicio->nombreArchivo($proceso), ['Content-Type' => 'application/pdf']);
+            });
+
+        // Ya descargada: pasa a ser secundaria (transparente, solo borde)
+        return $descargada ? $accion->color('gray')->outlined() : $accion;
+    }
+
     private function accionRemitirOfertas(Proceso $proceso, User $usuario): Action
     {
         $varios = app(ServicioRemisionOfertas::class)->admiteVariosMemorandosDesignacion($proceso);
@@ -568,10 +694,15 @@ class ViewProceso extends ViewRecord
             ->label('Remitir ofertas')
             ->icon('heroicon-o-paper-airplane')
             ->modalHeading('Remitir ofertas')
-            ->modalDescription('Cargue el Memorando de Designación de la Comisión (PDF). Al confirmar, el proceso pasa a la Comisión Técnica y se crea su usuario de acceso.')
+            ->modalDescription('Cargue el Memorando de Designación de la Comisión y el Acta de Constancia de Recepción de Proformas legalizada (la descargó antes de solicitar la designación; puede volver a descargarla). Al confirmar, el proceso pasa a la Comisión Técnica y se crea su usuario de acceso.')
             ->modalSubmitActionLabel('Remitir ofertas')
-            ->schema([$campo])
+            ->schema([
+                $campo,
+                $this->campoPdf('acta_proformas', 'Acta de Constancia de Recepción de Proformas (PDF legalizado)'),
+            ])
             ->action(function (array $data) use ($proceso, $usuario, $varios) {
+                $acta = [$this->rutaSubida($data['acta_proformas']), $this->rutaSubida($data['nombre_acta_proformas'] ?? $data['acta_proformas'])];
+
                 if ($varios) {
                     $nombres = (array) ($data['nombre_memo_designacion'] ?? []);
                     $memorandos = [];
@@ -582,8 +713,8 @@ class ViewProceso extends ViewRecord
                     $memorandos = [$this->rutaSubida($data['memo_designacion']), $this->rutaSubida($data['nombre_memo_designacion'] ?? $data['memo_designacion'])];
                 }
 
-                $this->ejecutar(function () use ($proceso, $usuario, $memorandos) {
-                    $c = app(ServicioRemisionOfertas::class)->remitir($proceso, $usuario, $memorandos);
+                $this->ejecutar(function () use ($proceso, $usuario, $memorandos, $acta) {
+                    $c = app(ServicioRemisionOfertas::class)->remitir($proceso, $usuario, $memorandos, $acta);
                     // Credenciales iniciales de la comision (la clave es igual al usuario)
                     Notification::make()
                         ->title('Usuario de la Comisión Técnica creado')
@@ -628,7 +759,7 @@ class ViewProceso extends ViewRecord
             });
     }
 
-    /** La unidad requirente registra Certificacion POA, PAC, Presupuestaria y Autorizacion de gasto (un PDF legalizado cada uno). */
+    /** La unidad requirente registra Stock de Bodega, Certificacion POA, PAC, Presupuestaria y Autorizacion de gasto (PDF legalizados). */
     private function accionRemitirCertificaciones(Proceso $proceso, User $usuario): Action
     {
         return Action::make('transicion_remitir_certificaciones')
@@ -651,13 +782,76 @@ class ViewProceso extends ViewRecord
             ->action(function (array $data) use ($proceso, $usuario) {
                 $archivos = [];
                 foreach (array_keys(ServicioRemisionCertificaciones::DOCUMENTOS) as $campo) {
-                    $nombres = (array) ($data['nombre_'.$campo] ?? []);
-                    foreach ((array) ($data[$campo] ?? []) as $ruta) {
-                        $archivos[$campo][] = [(string) $ruta, (string) ($nombres[$ruta] ?? basename((string) $ruta))];
-                    }
+                    $archivos[$campo] = $this->archivosConNombre((array) ($data[$campo] ?? []), (array) ($data['nombre_'.$campo] ?? []));
                 }
 
                 $this->ejecutar(fn () => app(ServicioRemisionCertificaciones::class)->remitir($proceso, $usuario, $archivos), 'Certificaciones remitidas');
+            });
+    }
+
+    /** Descarga el Check List (Word); se bloquea con aviso si el analista no tiene cargo registrado. La primera descarga refresca la pantalla. */
+    private function accionDescargarCheckList(Proceso $proceso, User $usuario, bool $descargado): Action
+    {
+        $accion = Action::make('descargar_checklist')
+            ->label('Descargar Check List')
+            ->icon('heroicon-o-document-arrow-down')
+            ->action(function () use ($proceso, $usuario, $descargado) {
+                $servicio = app(ServicioCheckList::class);
+                try {
+                    $contenido = $servicio->generar($proceso, $usuario);
+                } catch (DomainException $e) {
+                    Notification::make()->title('No se puede descargar el Check List')->body($e->getMessage())->danger()->send();
+
+                    return null;
+                }
+
+                if (! $descargado) {
+                    $this->dispatch('checklist-descargado');
+                }
+
+                return response()->streamDownload(function () use ($contenido) {
+                    echo $contenido;
+                }, $servicio->nombreArchivo($proceso), ['Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
+            });
+
+        return $descargado ? $accion->color('gray')->outlined() : $accion;
+    }
+
+    /** Agregar documentos: Check List legalizado (uno solo) y los documentos de la publicacion y del informe (uno o varios PDF). */
+    private function accionAgregarDocumentos(Proceso $proceso, User $usuario): Action
+    {
+        $campos = collect(ServicioCheckList::DOCUMENTOS)->map(fn (array $d, string $campo) => FileUpload::make($campo)
+            ->label($d[1].' (PDF; puede adjuntar varios)'.($d[2] ? '' : ' — opcional'))
+            ->disk(ServicioDocumento::DISCO)
+            ->directory('temporal')
+            ->visibility('private')
+            ->acceptedFileTypes(['application/pdf'])
+            ->multiple()
+            ->storeFileNamesIn('nombre_'.$campo)
+            ->required($d[2]))
+            ->values()->all();
+
+        return Action::make('transicion_agregar_documentos')
+            ->label('Agregar documentos')
+            ->icon('heroicon-o-document-plus')
+            ->modalHeading('Agregar documentos')
+            ->modalDescription('Cargue el Check List firmado (PDF legalizado, un solo documento) y los documentos del proceso. Al confirmar el proceso pasa a «Generación del Expediente», todavía en la fase Precontractual.')
+            ->modalSubmitActionLabel('Agregar documentos')
+            ->modalWidth('2xl')
+            ->schema(array_merge([
+                $this->campoPdf('checklist', 'Check List del proceso (PDF legalizado; un solo documento)'),
+            ], $campos))
+            ->action(function (array $data) use ($proceso, $usuario) {
+                $archivos = [];
+                foreach (array_keys(ServicioCheckList::DOCUMENTOS) as $campo) {
+                    $archivos[$campo] = array_map(
+                        fn (array $a) => [$a[0], $this->conExtensionPdf($a[1])],
+                        $this->archivosConNombre((array) ($data[$campo] ?? []), (array) ($data['nombre_'.$campo] ?? []))
+                    );
+                }
+                $checklist = [$this->rutaSubida($data['checklist']), $this->rutaSubida($data['nombre_checklist'] ?? $data['checklist'])];
+
+                $this->ejecutar(fn () => app(ServicioCheckList::class)->agregar($proceso, $usuario, $archivos, $checklist), 'Documentos agregados: el proceso pasa a Generación del Expediente');
             });
     }
 
@@ -686,7 +880,23 @@ class ViewProceso extends ViewRecord
                 $this->campoPdf('informe_devolucion', 'Informe de Recomendación de Devolución de Expediente (PDF)')
                     ->visible(fn (Get $get) => $get('tipo_informe') === ServicioInformeComision::DEVOLUCION),
                 $this->campoPdf('informe_seleccion', 'Informe de Recomendación de Selección de Proveedor (PDF)')->visible($esSeleccion),
-                $this->campoPdf('acta', 'Acta de Constancia de Recepción de Ofertas (PDF)')->visible($esSeleccion),
+                Select::make('oferta_ganadora_id')
+                    ->label('Oferta seleccionada')
+                    ->helperText('Se elige una sola oferta. Una vez remitido el informe no podrá cambiarse.')
+                    ->options(fn () => app(ServicioInformeComision::class)->opcionesOfertaGanadora($proceso))
+                    ->searchable()
+                    ->placeholder('Elija la oferta seleccionada')
+                    ->live()
+                    ->visible($esSeleccion)
+                    ->required($esSeleccion)
+                    ->dehydrated(),
+                Checkbox::make('confirmar_ganadora')
+                    ->label(fn (Get $get) => 'Confirmo que la oferta seleccionada es: '
+                        .(app(ServicioInformeComision::class)->opcionesOfertaGanadora($proceso)[(int) $get('oferta_ganadora_id')] ?? '—'))
+                    ->accepted()
+                    ->validationMessages(['accepted' => 'Confirme la oferta seleccionada.'])
+                    ->visible(fn (Get $get) => $get('tipo_informe') === ServicioInformeComision::SELECCION && filled($get('oferta_ganadora_id')))
+                    ->dehydrated(false),
                 $this->campoPdf('firmas', 'Validación de firmas (PDF)')->visible($hayTipo),
                 FileUpload::make('otros')
                     ->label('Otros documentos (PDF, opcional; puede adjuntar varios)')
@@ -705,7 +915,7 @@ class ViewProceso extends ViewRecord
                 if ($tipo === ServicioInformeComision::DEVOLUCION) {
                     $archivos += ['informe' => $archivo('informe_devolucion'), 'firmas' => $archivo('firmas')];
                 } else {
-                    $archivos += ['informe' => $archivo('informe_seleccion'), 'acta' => $archivo('acta'), 'firmas' => $archivo('firmas')];
+                    $archivos += ['informe' => $archivo('informe_seleccion'), 'firmas' => $archivo('firmas')];
                 }
 
                 $nombresOtros = (array) ($data['nombre_otros'] ?? []);
@@ -714,7 +924,7 @@ class ViewProceso extends ViewRecord
                     $otros[] = [(string) $ruta, (string) ($nombresOtros[$ruta] ?? basename((string) $ruta))];
                 }
 
-                $this->ejecutar(fn () => app(ServicioInformeComision::class)->remitir($proceso, $usuario, $tipo, $archivos, $otros), 'Informe remitido');
+                $this->ejecutar(fn () => app(ServicioInformeComision::class)->remitir($proceso, $usuario, $tipo, $archivos, $otros, isset($data['oferta_ganadora_id']) ? (int) $data['oferta_ganadora_id'] : null), 'Informe remitido');
             });
     }
 
@@ -757,6 +967,12 @@ class ViewProceso extends ViewRecord
         }
 
         return $resultado;
+    }
+
+    /** Solo se aceptan PDF en estas cargas (el servicio valida ademas el contenido): si no se conoce el nombre original, se completa la extension. */
+    private function conExtensionPdf(string $nombre): string
+    {
+        return strtolower(pathinfo($nombre, PATHINFO_EXTENSION)) === 'pdf' ? $nombre : $nombre.'.pdf';
     }
 
     private function rutaSubida(mixed $valor): string

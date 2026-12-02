@@ -32,6 +32,8 @@ class ServicioLegalizacion
 
     public const TIPO_DISTRIBUTIVO = 'DISTRIBUTIVO';
 
+    public const TIPO_PERSONAL_DESIGNACION = 'PERSONAL_DESIGNACION';
+
     public const TIPO_MEMORANDO = 'MEMORANDO_SOLICITUD_PUBLICACION';
 
     public function __construct(
@@ -85,10 +87,12 @@ class ServicioLegalizacion
      * @param  array<int, int|string>  $horas  horas de cada publicacion, en orden (la cantidad = numero de publicaciones)
      * @param  array<int, array<int, array{0: string, 1: string}>>  $adicionales  por id de tipo de documento: lista de [ruta temporal, nombre original]
      * @param  array<int, array{0: string, 1: string}>  $distributivos  uno o varios archivos (PDF, Word o Excel) del tipo Distributivo; obligatorio si el proceso aun no tiene uno
+     * @param  array{0?: string, 1?: string}  $personal  "Personal para designacion": un solo archivo PDF, Word o Excel; obligatorio en cada remision y en cada reapertura, como el memorando
      */
-    public function remitir(Proceso $proceso, User $usuario, array $legalizados, array $memorando, string $numeroMemorando, array $horas, array $adicionales = [], array $distributivos = []): void
+    public function remitir(Proceso $proceso, User $usuario, array $legalizados, array $memorando, string $numeroMemorando, array $horas, array $adicionales = [], array $distributivos = [], array $personal = []): void
     {
         $temporales = array_merge(
+            [$personal[0] ?? ''],
             array_column($legalizados, 0),
             [$memorando[0] ?? ''],
             array_column($distributivos, 0),
@@ -111,11 +115,14 @@ class ServicioLegalizacion
             if (empty($memorando[0])) {
                 throw new DomainException('Cargue el memorando de solicitud de publicación (PDF).');
             }
+            if (empty($personal[0])) {
+                throw new DomainException('Cargue el documento "Personal para designación" (PDF, Word o Excel).');
+            }
 
             $tipoMemorando = TipoDocumento::where('codigo', self::TIPO_MEMORANDO)->where('activo', true)->first()
                 ?? throw new DomainException('El tipo de documento "Memorando de solicitud de publicación" no está disponible.');
 
-            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $adicionales, $distributivos) {
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $adicionales, $distributivos, $personal) {
                 // Reapertura: los datos del ciclo anterior quedan en el historial y se abre el ciclo nuevo
                 if ($transicion->codigo === self::REABRIR) {
                     $transicion = $this->abrirNuevoCiclo($proceso, $usuario, $transicion);
@@ -150,6 +157,12 @@ class ServicioLegalizacion
                         DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
                     }
                 }
+
+                // Personal para designacion: un solo archivo PDF, Word o Excel por remision (sin legalizacion)
+                $tipoPersonal = TipoDocumento::where('codigo', self::TIPO_PERSONAL_DESIGNACION)->where('activo', true)->first()
+                    ?? throw new DomainException('El tipo de documento "Personal para designación" no está disponible.');
+                $doc = $this->documentos->guardarInterno($proceso, $tipoPersonal, 'Personal para designación — ciclo '.$proceso->ciclo, $personal[0], ($personal[1] ?? '') ?: basename($personal[0]), null, $usuario);
+                DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
 
                 $solicitudId = DB::table('solicitudes_publicacion')->insertGetId([
                     'proceso_id' => $proceso->id,

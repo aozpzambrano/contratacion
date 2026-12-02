@@ -50,8 +50,9 @@ class PlantillaWord
      * Copia la plantilla a un archivo temporal con los marcadores reemplazados y devuelve su ruta.
      *
      * @param  array<string, string>  $valores  nombre del marcador => valor
+     * @param  array<int, string>  $cursivas  marcadores cuyo valor se escribe en cursiva (el marcador debe estar en un fragmento propio)
      */
-    public function rellenar(string $rutaDocx, array $valores): string
+    public function rellenar(string $rutaDocx, array $valores, array $cursivas = []): string
     {
         $destino = tempnam(sys_get_temp_dir(), 'plantilla_');
         if (! copy($rutaDocx, $destino)) {
@@ -70,7 +71,7 @@ class PlantillaWord
                 continue;
             }
             $xml = (string) $zip->getFromIndex($i);
-            $nuevo = $this->reemplazar($xml, $valores);
+            $nuevo = $this->reemplazar($this->enCursiva($xml, $cursivas), $valores);
             if ($nuevo !== $xml) {
                 $zip->addFromString($nombre, $nuevo);
             }
@@ -78,6 +79,23 @@ class PlantillaWord
         $zip->close();
 
         return $destino;
+    }
+
+    /** Pone en cursiva el fragmento de texto que contiene exactamente cada marcador indicado. */
+    private function enCursiva(string $xml, array $marcadores): string
+    {
+        foreach ($marcadores as $marcador) {
+            $texto = '(<w:t(?: [^>]*)?>\{\{\s*'.preg_quote($marcador, '#').'\s*\}\}</w:t>)';
+            $xml = preg_replace_callback('#<w:rPr>((?:(?!</w:rPr>).)*)</w:rPr>'.$texto.'#s', function ($m) {
+                $props = str_contains($m[1], '<w:i/>') ? $m[1]
+                    : (str_contains($m[1], '<w:sz ') ? preg_replace('#<w:sz #', '<w:i/><w:iCs/><w:sz ', $m[1], 1) : $m[1].'<w:i/><w:iCs/>');
+
+                return '<w:rPr>'.$props.'</w:rPr>'.$m[2];
+            }, $xml) ?? $xml;
+            $xml = preg_replace('#(<w:r(?: [^>]*)?>)'.$texto.'#', '$1<w:rPr><w:i/><w:iCs/></w:rPr>$2', $xml) ?? $xml;
+        }
+
+        return $xml;
     }
 
     /** @param array<string, string> $valores */

@@ -41,6 +41,6 @@ class EditDocumentoFijo extends EditRecord
 
     protected function getSavedNotificationTitle(): ?string
     {
-        return 'Documento fijo actualizado';
+        return 'Documento para publicar actualizado';
     }
 }

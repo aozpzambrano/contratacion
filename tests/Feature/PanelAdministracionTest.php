@@ -58,6 +58,24 @@ class PanelAdministracionTest extends TestCase
         $this->assertTrue($usuario->tieneRol('COMPRAS_ANALISTA'));
     }
 
+    public function test_el_administrador_no_puede_desactivarse_a_si_mismo_pero_si_a_otro_usuario(): void
+    {
+        $admin = User::factory()->conRoles('ADMIN')->create(['activo' => true]);
+        $otro = User::factory()->conRoles('COMPRAS_ANALISTA')->create(['activo' => true]);
+        $this->actingAs($admin);
+
+        Livewire::test(\App\Filament\Resources\Users\Pages\EditUser::class, ['record' => $admin->getRouteKey()])
+            ->fillForm(['activo' => false])
+            ->call('save');
+        $this->assertTrue($admin->fresh()->activo);
+
+        Livewire::test(\App\Filament\Resources\Users\Pages\EditUser::class, ['record' => $otro->getRouteKey()])
+            ->fillForm(['activo' => false])
+            ->call('save')
+            ->assertHasNoFormErrors();
+        $this->assertFalse($otro->fresh()->activo);
+    }
+
     public function test_no_sercop_es_opcional_y_exige_de_10_a_15_caracteres(): void
     {
         $this->actingAs(User::factory()->conRoles('ADMIN')->create());

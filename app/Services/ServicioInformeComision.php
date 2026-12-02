@@ -15,7 +15,7 @@ use Throwable;
  * "Remitir Informe": el usuario de la Comision Tecnica del proceso elige el tipo de informe y carga un PDF por
  * cada documento. La BD exige los documentos legalizados segun la transicion:
  *  - Devolucion de expediente (-> Para reapertura): memorando de remision + informe de devolucion + validacion de firmas.
- *  - Seleccion de proveedor (-> Aprobado): memorando de remision + informe + acta de recepcion de ofertas + validacion de firmas.
+ *  - Seleccion de proveedor (-> Aprobado): memorando de remision + informe + validacion de firmas.
  * Al terminar, el usuario de la comision sigue activo y asignado solo para consultar (ver ServicioDocumento).
  */
 class ServicioInformeComision
@@ -34,7 +34,6 @@ class ServicioInformeComision
         self::SELECCION => [
             'memorando' => ['MEMORANDO_REMISION_INFORME', 'Memorando de remisión de informe'],
             'informe' => ['INFORME_SELECCION_PROVEEDOR', 'Informe de Recomendación de Selección de Proveedor'],
-            'acta' => ['ACTA_RECEPCION_OFERTAS', 'Acta de Constancia de Recepción de Ofertas'],
             'firmas' => ['VALIDACION_FIRMAS_INFORME', 'Validación de firmas'],
         ],
     ];
@@ -61,8 +60,9 @@ class ServicioInformeComision
     /**
      * @param  array<string, array{0: string, 1: string}>  $archivos  campo => [ruta temporal, nombre original]
      * @param  array<int, array{0: string, 1: string}>  $otros  "Otros documentos" opcionales: lista de [ruta temporal, nombre original]
+     * @param  int|null  $ofertaGanadoraId  obligatoria en el informe de seleccion: oferta de este ciclo elegida como ganadora
      */
-    public function remitir(Proceso $proceso, User $usuario, string $tipoInforme, array $archivos, array $otros = []): void
+    public function remitir(Proceso $proceso, User $usuario, string $tipoInforme, array $archivos, array $otros = [], ?int $ofertaGanadoraId = null): void
     {
         $otros = array_values(array_filter($otros, fn ($a) => ! empty($a[0])));
         $temporales = collect($archivos)->map(fn ($a) => $a[0] ?? '')->merge(array_column($otros, 0))->filter()->values()->all();
@@ -83,10 +83,21 @@ class ServicioInformeComision
                     ?? throw new DomainException("El tipo de documento {$codigo} no está disponible.");
             }
 
+            $ofertas = collect();
+            if ($tipoInforme === self::SELECCION) {
+                $ofertas = $proceso->ofertas()->get();
+                if (! $ofertaGanadoraId) {
+                    throw new DomainException('Elija la oferta seleccionada.');
+                }
+                if (! $ofertas->contains('id', $ofertaGanadoraId)) {
+                    throw new DomainException('La oferta seleccionada no pertenece a las ofertas de este proceso.');
+                }
+            }
+
             $tipoOtros = $otros === [] ? null : (TipoDocumento::where('codigo', 'OTROS')->where('activo', true)->first()
                 ?? throw new DomainException('El tipo de documento Otros no está disponible.'));
 
-            DB::transaction(function () use ($proceso, $usuario, $tipoInforme, $definicion, $archivos, $tipos, $otros, $tipoOtros) {
+            DB::transaction(function () use ($proceso, $usuario, $tipoInforme, $definicion, $archivos, $tipos, $otros, $tipoOtros, $ofertas, $ofertaGanadoraId) {
                 $registrados = [];
                 foreach ($definicion as $campo => [$codigo]) {
                     $registrados[$campo] = $this->documentos->registrarLegalizadoDirecto(
@@ -113,12 +124,21 @@ class ServicioInformeComision
                     ]);
                 }
 
+                // la ganadora queda SELECCIONADA y las demas NO_SELECCIONABLE (con historial); luego no se puede cambiar
+                foreach ($ofertas as $oferta) {
+                    $gana = (int) $oferta->id === $ofertaGanadoraId;
+                    DB::select('select aplicar_transicion_oferta(?, ?, ?, ?)', [
+                        $oferta->id, $gana ? 'seleccionar_ganadora' : 'no_seleccionada', $usuario->id,
+                        $gana ? 'Oferta seleccionada según el informe de la Comisión Técnica' : null,
+                    ]);
+                }
+
                 DB::table('auditoria')->insert([
                     'user_id' => $usuario->id,
                     'evento' => 'proceso.informe_comision_remitido',
                     'entidad' => 'procesos',
                     'entidad_id' => $proceso->id,
-                    'valores_nuevos' => json_encode(['tipo' => $tipoInforme, 'documentos' => array_column($definicion, 0), 'otros' => count($otros)]),
+                    'valores_nuevos' => json_encode(['tipo' => $tipoInforme, 'documentos' => array_column($definicion, 0), 'otros' => count($otros), 'oferta_ganadora_id' => $ofertaGanadoraId]),
                 ]);
 
                 DB::select('select aplicar_transicion_proceso(?, ?, ?, ?)', [$proceso->id, self::TRANSICIONES[$tipoInforme], $usuario->id, $motivo]);
@@ -130,6 +150,35 @@ class ServicioInformeComision
             $this->limpiar($temporales);
             throw $e;
         }
+    }
+
+    /**
+     * Opciones del combo: todas las ofertas del ciclo actual como "Publicación N — Razón social — RUC — $ total".
+     *
+     * @return array<int, string>
+     */
+    public function opcionesOfertaGanadora(Proceso $proceso): array
+    {
+        return app(ServicioOferta::class)->resumen($proceso)
+            ->sortBy([['publicacion', 'asc'], ['razon_social', 'asc']])
+            ->mapWithKeys(fn ($o) => [$o['id'] => $this->textoOferta($o)])
+            ->all();
+    }
+
+    /** "Publicación N.° N | Razón social — RUC | Total: $ total" */
+    public function textoOferta(array $o): string
+    {
+        return 'Publicación N.° '.$o['publicacion'].' | '.$o['razon_social'].' — '.$o['identificacion']
+            .' | Total: $ '.number_format($o['total'], 2, '.', ',');
+    }
+
+    /** La oferta seleccionada solo la ven Compras y la comision (no la unidad requirente). */
+    public function ofertaGanadora(Proceso $proceso): ?array
+    {
+        $id = DB::table('ofertas as o')->join('estados_oferta as e', 'e.id', '=', 'o.estado_oferta_id')
+            ->where('o.proceso_id', $proceso->id)->whereNull('o.deleted_at')->where('e.resultado', 'favorable')->value('o.id');
+
+        return $id ? (app(ServicioOferta::class)->resumen($proceso)->firstWhere('id', $id)) : null;
     }
 
     private function limpiar(array $temporales): void

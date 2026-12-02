@@ -256,8 +256,8 @@ El macro **no se deduce del estado operativo**: cambia solo cuando una transici�
 | 7 | `PARA_COMISION` | Para Comisión | | |
 | 8 | `EN_COMISION` | En comisión | | |
 | 9 | `APROBADO` | Aprobado | | |
-| 10 | `GENERACION_EXPEDIENTE` | Generación de Expediente | | |
-| 11 | `GENERACION_ORDEN_COMPRA` | Generación de Orden de Compra | | |
+| 10 | `GENERACION_EXPEDIENTE` | Generación del Expediente (fase Precontractual) | | |
+| 11 | `GENERACION_ORDEN_COMPRA` | Legalización Orden de Compra (fase Contractual) | | |
 | 12 | `ADMINISTRACION_CONTRATO` | Administración de Contrato | | |
 | 13 | `CIERRE` | Cierre | | ✔ |
 | 14 | `PARA_REAPERTURA` | Para reapertura | | |
@@ -281,9 +281,9 @@ Mapeo del Excel: `EN PROCESO` → según avance real del proceso; `PROCESO DEVUE
 | 11 | PARA_COMISION → EN_COMISION | `iniciar_comision` | `designaciones.registrar` | — | Designación registrada (tipo según monto). |
 | 12 | EN_COMISION → APROBADO | `aprobar_seleccion` | `ofertas.seleccionar` | — | Oferta seleccionada y informe aprobado. |
 | 13 | EN_COMISION → PARA_REAPERTURA | `recomendar_devolucion` | `ofertas.evaluar` | — | "No existe proforma seleccionable". |
-| 14 | APROBADO → GENERACION_EXPEDIENTE | `generar_expediente` | `procesos.autorizar_transicion` | — | Consolidación de documentación habilitante. |
-| 15 | GENERACION_EXPEDIENTE → GENERACION_ORDEN_COMPRA | `generar_orden_compra` | `ordenes_compra.registrar` | — | Reasigna expediente para OC. |
-| 16 | GENERACION_ORDEN_COMPRA → ADMINISTRACION_CONTRATO | `iniciar_administracion` | `ordenes_compra.registrar` | Contractual | OC registrada y administrador asignado. |
+| 14 | APROBADO → GENERACION_EXPEDIENTE | `agregar_documentos` | `procesos.autorizar_transicion` | — | El analista descarga el Check List y carga el Check List legalizado y los documentos de la publicación/informe (sección 51). El proceso sigue en la fase Precontractual. |
+| 15 | GENERACION_EXPEDIENTE → GENERACION_ORDEN_COMPRA | `generar_orden_compra` | `ordenes_compra.registrar` (Analista y Jefe de Compras) | Contractual | Botón «Generar Orden de Compra»: pasa a la fase Contractual (el formulario de la orden es una etapa posterior). |
+| 16 | GENERACION_ORDEN_COMPRA → ADMINISTRACION_CONTRATO | `iniciar_administracion` | `ordenes_compra.registrar` | — | OC registrada y administrador asignado. |
 | 17 | ADMINISTRACION_CONTRATO → CIERRE | `cerrar` | `procesos.cerrar` | Finalizado | Entregas y acta registradas. |
 | 18 | CIERRE → PARA_REAPERTURA | `solicitar_reapertura` | `procesos.reabrir` | — | Comentario obligatorio. |
 | 19 | PARA_REAPERTURA → INICIO | `reabrir` | `procesos.reabrir` | Preparatoria | Ver pregunta 3. |
@@ -676,7 +676,9 @@ El botón **Remitir ofertas** (Publicado → Para documentación) abre un formul
 - Los cuatro tipos son de la unidad, sin revisión, solo PDF, y no aparecen en «Subir documento» (`TIPOS_SOLO_POR_ACCION`).
 - Servicio: `ServicioRemisionCertificaciones`; auditoría `proceso.certificaciones_remitidas`.
 
-## 34. Zip «Fase Preparatoria» para Compras (Entrega E5r)
+## 34. Zip «Fase Preparatoria» para Compras (Entrega E5r) — retirado en la entrega 11
+
+> El botón **Fase Preparatoria** se eliminó: «Generar Expediente» ya agrupa por fases y permite marcar solo la Fase Preparatoria (sección 51).
 
 - Botón **Fase Preparatoria** en Documentos para Jefe/Analista de Compras, visible cuando el proceso ya salió de la fase Preparatoria (p. ej. Precontractual tras «Remitir ofertas»).
 - Genera `FasePreparatoria-<código>.zip` con los documentos de esa fase en las mismas carpetas del expediente (01 Informe de necesidad … 07 Autorización del requerimiento), el memorando de solicitud de publicación, los documentos fijos (Anexo de vinculaciones, Anexo I, Proyecto de orden de compra, Reglamento interno) y los «Otros documentos» que no sean de la Comisión Técnica. No incluye documentos de la comisión ni de fases posteriores.
@@ -742,3 +744,79 @@ El botón **Remitir ofertas** (Publicado → Para documentación) abre un formul
 - **Fecha y hora de entrega de ofertas:** debe ser **mayor o igual** a la fecha de publicación y **menor o igual** a la fecha límite de la publicación (extremos válidos). El formulario muestra el rango permitido.
 - **Unidad requirente:** al registrarse las ofertas solo ve RUC/Cédula, Razón Social y Fecha y hora de entrega; no ve precios, detalle ni total, y no puede descargar ofertas (ni por oferta ni «Descargar ofertas (ZIP)»; las rutas responden 403). Regla: rol `UNIDAD_REQUIRENTE` sin rol de Compras, Comisión ni Admin (`ServicioOferta::esSoloUnidad`).
 - No hay cambios de esquema ni migraciones.
+
+## 43. Módulo Proveedores, búsqueda en ofertas y fusión de duplicados (Entrega E7a)
+
+- **Módulo Proveedores** (menú «Contratación»): listado (RUC/cédula, razón social, n.° de ofertas, activo), alta y edición. Solo **Jefe de Compras y Administrador** (`proveedores.crear` / `proveedores.editar`; se retiraron del analista). El analista y la unidad siguen registrando ofertas sin administrar proveedores. Toda corrección queda en auditoría (`proveedor.creado`, `proveedor.actualizado`) y el nombre anterior se guarda como alias.
+- **Registro de ofertas:** el RUC/cédula completo (10 o 13 dígitos) de un proveedor registrado completa la razón social, que queda de solo lectura; además hay un buscador «Buscar proveedor registrado» (por RUC/cédula o razón social) que carga ambos datos. Un proveedor nuevo se digita como antes. Si el proveedor ya existe, la razón social guardada manda aunque se digite otra.
+- **Duplicidad:** al crear o corregir un RUC/cédula que ya pertenece a otro proveedor no se guarda: se muestra un aviso con el proveedor existente y el camino «Fusionar proveedor».
+- **Fusionar proveedor** (edición): se elige el otro registro y se muestra qué se fusionará. Se conserva el **registro más antiguo**; sus ofertas, órdenes de compra, precios referenciales y alias pasan a él; el otro queda inactivo y eliminado lógicamente (su RUC se libera). Se eligen el RUC/cédula y la razón social definitivos y se confirma con una casilla. Se **bloquea** si ambos tienen oferta en la misma publicación (o orden de compra en el mismo proceso). Auditoría `proveedor.fusionado`.
+- Requiere `php artisan migrate:fresh --seed` (cambia la matriz de permisos del esquema SQL; no hay migración nueva).
+
+## 44. Oferta seleccionada en el informe de selección
+
+- Al elegir **Informe de Recomendación de Selección de Proveedor** en *Remitir Informe*, la Comisión Técnica debe elegir **una sola oferta seleccionada** en un combo (obligatorio, sin valor por defecto) con el formato `Publicación N — Razón social — RUC — $ total`, que lista todas las ofertas de todas las publicaciones del ciclo actual. Antes de remitir confirma marcando «Confirmo que la oferta seleccionada es: …».
+- Al remitir, en la misma transacción: la ganadora pasa a **SELECCIONADA** (transición `seleccionar_ganadora`) y las demás a **NO_SELECCIONABLE** (`no_seleccionada`), con historial en `historial_estados_oferta`; la auditoría `proceso.informe_comision_remitido` guarda `oferta_ganadora_id`.
+- La base garantiza que es **una sola** ganadora por proceso y que **queda fija**: trigger `ofertas_ganadora_unica` (no se acepta una segunda oferta favorable, y la ganadora no se elimina ni cambia de proveedor/publicación); el estado final de las no seleccionadas no tiene transiciones de salida.
+- Visibilidad: la oferta seleccionada se muestra en la pantalla del proceso a Compras, comisión y administración; la unidad requirente sigue viendo solo RUC/Cédula, razón social y fecha de entrega.
+- Requiere `php artisan migrate:fresh --seed` (cambia el esquema SQL).
+
+## 45. Ajustes de ofertas: proveedor, fecha de entrega y ganadora
+
+- Se retiró el buscador «Buscar proveedor registrado»: al digitar el RUC/Cédula de un proveedor registrado se completa su razón social (solo lectura).
+- La fecha y hora de entrega se valida en el mismo modal (al salir del campo y al enviar) contra la fecha de publicación y la fecha límite; el servicio repite la validación.
+- Zona horaria: la BD guarda en UTC (`app.timezone`). Lo que el usuario digita y ve (helper, mensajes, listados) usa `config('app.zona_usuario')`, definida por `APP_ZONA_USUARIO` en `.env` (por defecto `America/Guayaquil`). Antes estaba fija en el código y el helper mostraba la hora en UTC (+5 h).
+- La oferta seleccionada se muestra en su propia tarjeta «Oferta seleccionada» (como «Designación sugerida») con el formato `Publicación N.° N | Razón social — RUC | Total: $ total`, el mismo del combo y del check de confirmación.
+
+## 46. Terminología y autodesactivación
+
+- En pantalla y mensajes se usa «Oferta seleccionada» (los códigos internos de transición conservan `seleccionar_ganadora`). Formato: `Publicación N.° 2 | Razón social — RUC | Total: $ 1,234.00`.
+- Un usuario no puede desactivarse a sí mismo: el interruptor «Activo» se bloquea al editar la propia cuenta y el guardado ignora cualquier cambio de ese campo.
+
+## 47. Designación sugerida, Personal para Designación y Stock de Bodega
+
+- La tarjeta «Designación sugerida» se muestra solo cuando corresponde **Solicitar designación de comisión** (proceso Publicado, ofertas registradas y decisión «remitir»). No aparece antes (faltan ofertas o publicaciones) ni después de solicitarla.
+- Nuevo tipo de documento `PERSONAL_DESIGNACION` («Personal para designación»): en **Remitir documentos legalizados** la unidad debe adjuntar **un solo archivo** PDF, Word o Excel (obligatorio). Al reabrir el proceso se vuelve a pedir uno nuevo, igual que el Memorando de solicitud de publicación (un documento por ciclo).
+- Nuevo tipo `STOCK_BODEGA` («Stock de bodega»): **Remitir certificaciones** pide ahora cinco documentos (Stock de Bodega, Certificación POA, PAC, Presupuestaria y Autorización de Gasto), cada uno con uno o varios PDF legalizados; la base exige los cinco legalizados para pasar a Aprobado.
+- Requiere `php artisan migrate:fresh --seed` (cambia el SQL).
+
+## 48. Pendiente (a definir): contratación por GRUPOS
+
+Cada grupo (p. ej. 10 ítems que serían procesos) llegaría como un solo envío. Propuesta: tabla `grupos_contratacion` + `procesos.grupo_id` opcional; el grupo como sobre de envío con documentos compartidos copiados por proceso (mismo archivo); creación y asignación en bloque; carga masiva de ofertas; definir si la comisión y la designación (monto) van por grupo o por ítem; códigos; y que cada proceso avance solo si el grupo se separa. Estimado: 2–3 entregas cuando se defina el formato de envío.
+
+## 49. Orden del modal «Remitir documentos legalizados» y terminología de la oferta
+
+- «Personal para Designación» va justo antes del «Memorando de solicitud de publicación» (al reabrir el proceso: Personal, Memorando y luego el resto de documentos).
+- En pantalla y mensajes la oferta elegida por la comisión se llama «Oferta seleccionada». «Adjudicada» queda solo como el estado posterior `ADJUDICADA` de la oferta.
+
+## 50. Acta de Constancia de Recepción de Proformas
+
+- Nuevo tipo de documento `ACTA_RECEPCION_PROFORMAS` (reemplaza a `ACTA_RECEPCION_OFERTAS`, que se retiró del informe de selección de la comisión: ese informe ahora pide memorando de remisión + informe + validación de firmas).
+- **Orden de los botones del analista:** en *Publicado*, con las ofertas ya registradas, solo ve **Descargar Acta de Recepción de Proformas** (color del tema). Al descargarla (auditoría posterior a la última publicación y al último cambio en las ofertas) aparece **Solicitar designación de comisión** al inicio y la descarga queda a la derecha, transparente. En *En designación de comisión* ve **Remitir ofertas** (con el acta legalizada y el memorando obligatorios) y la descarga sigue disponible. El control es de pantalla (`ServicioActaProformas::descargadaEnCiclo`). El botón **Descargar Acta de Recepción de Proformas**: PDF A4 generado con `dompdf/dompdf` (`ServicioActaProformas`, vista `resources/views/pdf/acta_recepcion_proformas.blade.php`) con una fila por publicación del ciclo actual (código NC, fechas, ofertas con número de proveedor 1..n que reinicia por publicación, RUC/cédula, fecha de entrega y «Se reciben N archivos.»; «Sin ofertas» si no hay), la fecha de descarga («Quito, 02 de diciembre de 2026») y el firmante (nombre, cargo y No. SERCOP del usuario que descarga).
+- Nombre del archivo: `Acta_constancia_recepcion_proformas_<código del proceso>.pdf`. Cada descarga queda en la auditoría (`proceso.acta_proformas_descargada`).
+- Si el usuario no tiene **cargo** o **No. SERCOP**, la descarga se bloquea con el aviso de contactar al administrador (solo él edita usuarios).
+- **Remitir ofertas** pide ahora, junto al Memorando de Designación de la Comisión, el **Acta de Constancia de Recepción de Proformas (PDF legalizado)**, obligatoria; la base la exige legalizada para pasar a En comisión técnica (se pide de nuevo en cada ciclo).
+- Las imágenes del encabezado y pie son JPEG (`resources/pdf/`) para que dompdf las incruste sin la extensión GD.
+- Requiere `composer require dompdf/dompdf` (v3.1.6 al momento de implementarlo) y `php artisan migrate:fresh --seed`.
+
+## 51. Check List, «Agregar documentos», flujo de fases y expediente por fases
+
+- **Transición:** `generar_expediente` pasa a ser `agregar_documentos` (Aprobado → Generación del Expediente; el proceso **sigue en Precontractual**). Requisitos en la BD (legalizados): `CHECKLIST`, `MEMORANDO_RESPUESTA_PUBLICACION` y `PUBLICACION_NECESIDAD`.
+- **Tipos nuevos** (solo PDF; se cargan únicamente desde el botón): `CHECKLIST` (uno solo), `HOJA_RUTA_SOLICITUD_PUBLICACION`, `MEMORANDO_RESPUESTA_PUBLICACION`, `PUBLICACION_NECESIDAD`, `NOTIFICACION_CORREO` y `HOJA_RUTA_INFORME_SELECCION` (uno o varios PDF cada uno; opcionales: las dos hojas de ruta y la notificación).
+- **Botones del analista asignado en *Aprobado*:** primero solo **Descargar Check List** (color del tema). Al descargarlo (`proceso.checklist_descargado` posterior a la entrada a Aprobado) la pantalla se refresca, aparece **Agregar documentos** al inicio y la descarga queda a su derecha, transparente. `ServicioCheck List::agregar` exige la descarga previa, el Check List firmado (un solo PDF) y los obligatorios.
+- **Check List:** plantilla `resources/docx/plantilla_check_list.docx` (marcadores `{{anio}}`, `{{mes}}`, `{{dia}}` en la zona del usuario, `{{objeto_contratacion}}`, `{{unidad_requirente}}` = unidad del usuario que creó el proceso (si no la tiene registrada no se bloquea: se imprime en cursiva «<<Colocar el nombre de la Unidad Requirente>>»), `{{analista_nombre}}`, `{{analista_cargo}}`). Archivo `Check_List_<código>.docx`. Si el analista no tiene cargo, la descarga se bloquea con el aviso de contactar al administrador.
+- **Generar Expediente por fases** (`ServicioExpedientePublicacion::UBICACION`): el .zip y la ventana de selección agrupan por fase y carpeta.
+  - *Fase Preparatoria:* 01 Informe de Necesidad, 02 Especificaciones Técnicas, 03 Distributivo, 04 Fichas, 05 Certificado de no catalogado, 06 Validación de Firmas, 07 Autorización del Requerimiento, 08 Stock de Bodega; en la raíz de la fase el Memorando de solicitud de publicación y los documentos fijos; carpeta «Otros documentos».
+  - *Fase Precontractual:* 09 Publicación para la recepción de ofertas (Ofertas como «Descargar ofertas (ZIP)» en `Ofertas/Publicación N/`, Personal para la designación, Memorando de solicitud de publicación, Hoja de ruta, Memorando de respuesta, Publicación de la necesidad, Notificación por correo), 10 Revisión y recomendación de selección (memorandos de solicitud y de designación de la comisión, memorando e informe de recomendación, Acta de constancia de recepción de proformas, Validación de firmas del informe, Hoja de ruta del informe), 11 POA, 12 PAC, 13 Certificación Presupuestaria, 14 Autorización del gasto e inicio del procedimiento (tipo `AUTORIZACION_GASTO`); el Check List en la raíz de la fase; carpeta «Otros documentos».
+  - «Otros documentos» es de la fase Precontractual si lo cargó la Comisión Técnica o se cargó después de iniciada esa fase; los tipos sin carpeta propia van a «Otros documentos» de su fase. La Necesidad finalizada va dentro de las ofertas (no se repite). 
+- **Selección en la ventana de «Generar Expediente»:** cada fase tiene un check «Seleccionar todos los documentos de la Fase…» que marca o desmarca todas sus carpetas; si se desmarca una casilla individual, el check de la fase se desactiva. Se retiró el botón «Fase Preparatoria».
+- **Flujo (solo cambian nombres y la fase):**
+
+| Fase | Estado | Botón que lo mueve al siguiente |
+|---|---|---|
+| Precontractual | Aprobado | Agregar documentos |
+| Precontractual | Generación del Expediente (`GENERACION_EXPEDIENTE`) | Generar Orden de Compra (Analista o Jefe de Compras; `ordenes_compra.registrar`) |
+| Contractual | Legalización Orden de Compra (`GENERACION_ORDEN_COMPRA`) | Administración de Contrato (`iniciar_administracion`) |
+
+  Los estados de la fase Contractual se definirán en la etapa de orden de compra; hasta entonces «Generar Orden de Compra» solo cambia de fase y de estado.
+- **Documentos para publicar:** los antes llamados «documentos fijos» (botón del proceso y menú de Administración) pasan a llamarse «Documentos para publicar». Solo cambia el texto visible; tablas, rutas (`/admin/documentos-fijos`) y servicios conservan su nombre.

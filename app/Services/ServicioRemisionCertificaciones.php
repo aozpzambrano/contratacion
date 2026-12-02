@@ -14,8 +14,8 @@ use Throwable;
 
 /**
  * Tras el informe de seleccion de proveedor el proceso pasa a la unidad requirente (Para certificaciones): registra la
- * Certificacion POA, la Certificacion PAC, la Certificacion presupuestaria y la Autorizacion de gasto (un PDF legalizado
- * cada uno) y las remite (Aprobado). La BD exige los cuatro documentos legalizados.
+ * Stock de bodega, la Certificacion POA, la Certificacion PAC, la Certificacion presupuestaria y la Autorizacion de gasto
+ * (uno o varios PDF legalizados cada uno) y las remite (Aprobado). La BD exige los cinco documentos legalizados.
  */
 class ServicioRemisionCertificaciones
 {
@@ -23,6 +23,7 @@ class ServicioRemisionCertificaciones
 
     /** Campo del formulario => [codigo de tipo, etiqueta]. */
     public const DOCUMENTOS = [
+        'stock' => ['STOCK_BODEGA', 'Stock de Bodega'],
         'poa' => ['CERTIFICACION_POA', 'Certificación POA'],
         'pac' => ['PAC', 'Certificación PAC'],
         'presupuestaria' => ['CERTIFICACION_PRESUPUESTARIA', 'Certificación Presupuestaria'],

@@ -67,6 +67,9 @@ return [
 
     'timezone' => 'UTC',
 
+    // Zona horaria en la que se muestran y digitan las fechas del panel (la BD guarda en UTC)
+    'zona_usuario' => env('APP_ZONA_USUARIO', 'America/Guayaquil'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration

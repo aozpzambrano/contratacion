@@ -240,7 +240,8 @@ class ServicioOferta
         if ($publicacion === null) {
             return;
         }
-        $zona = config('app.timezone');
+        // los limites se muestran en la zona del usuario (la misma en que se digita la fecha)
+        $zona = config('app.zona_usuario');
         $desde = Carbon::parse($publicacion->fecha_publicacion)->setTimezone($zona);
         $hasta = Carbon::parse($publicacion->fecha_limite)->setTimezone($zona);
 
@@ -250,6 +251,22 @@ class ServicioOferta
         if ($entrega->gt($hasta)) {
             throw new DomainException("Oferta {$n}: la fecha y hora de entrega debe ser menor o igual a la fecha límite (".$hasta->format('d/m/Y H:i').').');
         }
+    }
+
+    /**
+     * Mensaje de error de la fecha de entrega para la ultima publicacion, o null si es valida.
+     * $valor es la fecha en la zona de app.timezone (formato Y-m-d H:i[:s]).
+     */
+    public function errorFechaEntrega(Proceso $proceso, mixed $valor): ?string
+    {
+        try {
+            $entrega = $this->fechaEntrega(1, $valor);
+            $this->validarRangoEntrega(1, $entrega, $this->publicacionActual($proceso));
+        } catch (DomainException $e) {
+            return ucfirst(preg_replace('/^Oferta \d+:\s*/', '', $e->getMessage()));
+        }
+
+        return null;
     }
 
     /** Fecha y hora de entrega de la oferta (se digita como la fecha de publicacion: Y-m-d H:i o Y-m-d H:i:s). */
@@ -463,27 +480,21 @@ class ServicioOferta
     }
 
     /**
-     * ZIP general de las ofertas: una carpeta por publicacion ("Publicación N", con "Ciclo C" por delante si el proceso
-     * tuvo mas de un ciclo) con la Necesidad de Contratacion Finalizada en la raiz y una carpeta
-     * "oferta_<ruc>_<razon social>" por cada oferta con los documentos registrados. Una publicacion sin ofertas
-     * solo exporta su Necesidad finalizada.
+     * Agrega al ZIP la carpeta de cada publicacion (con "Ciclo C" por delante si hubo mas de un ciclo): Necesidad de
+     * Contratacion Finalizada y una carpeta por oferta. $base es la carpeta contenedora ('' = raiz del ZIP).
+     * Los archivos temporales (se borran cuando el ZIP ya se entrego) y los nombres usados se acumulan por referencia.
      *
-     * @return array{0: string, 1: string} [ruta del ZIP temporal, nombre del archivo]
+     * @param  array<int, string>  $temporales
+     * @param  array<int, string>  $usados
+     * @return array{0: int, 1: int} [publicaciones, archivos de ofertas]
      */
-    public function construirZipGeneral(Proceso $proceso, User $usuario): array
+    public function agregarOfertasAlZip(\ZipArchive $zip, Proceso $proceso, string $base, array &$temporales, array &$usados): array
     {
-        abort_unless($this->puedeDescargar($proceso, $usuario), 403, 'No tiene permiso para descargar las ofertas.');
-
         $publicaciones = DB::table('publicaciones')->where('proceso_id', $proceso->id)->whereNotNull('ofertas_registradas_en')
             ->orderBy('ciclo')->orderBy('secuencia')->get();
-        abort_if($publicaciones->isEmpty(), 404, 'Aún no hay ofertas registradas.');
         $variosCiclos = $publicaciones->pluck('ciclo')->unique()->count() > 1;
+        $base = $base === '' ? '' : rtrim($base, '/').'/';
 
-        $zipRuta = tempnam(sys_get_temp_dir(), 'ofertas_');
-        $zip = new \ZipArchive;
-        abort_unless($zip->open($zipRuta, \ZipArchive::OVERWRITE) === true, 500, 'No se pudo crear el ZIP.');
-        $temporales = [];
-        $usados = [];
         $agregar = function (Archivo $a, string $nombreZip) use ($zip, &$temporales, &$usados): void {
             $disco = Storage::disk($a->disco);
             if (! $disco->exists($a->ruta)) {
@@ -503,7 +514,7 @@ class ServicioOferta
 
         $total = 0;
         foreach ($publicaciones as $p) {
-            $carpeta = ($variosCiclos ? "Ciclo {$p->ciclo}/" : '')."Publicación {$p->secuencia}";
+            $carpeta = $base.($variosCiclos ? "Ciclo {$p->ciclo}/" : '')."Publicación {$p->secuencia}";
             $zip->addEmptyDir($carpeta);
 
             $necesidad = $p->necesidad_finalizada_documento_id ? $this->archivoDeDocumento((int) $p->necesidad_finalizada_documento_id) : null;
@@ -526,6 +537,29 @@ class ServicioOferta
                 }
             }
         }
+
+        return [$publicaciones->count(), $total];
+    }
+
+    /**
+     * ZIP general de las ofertas: una carpeta por publicacion ("Publicación N", con "Ciclo C" por delante si el proceso
+     * tuvo mas de un ciclo) con la Necesidad de Contratacion Finalizada en la raiz y una carpeta
+     * "oferta_<ruc>_<razon social>" por cada oferta con los documentos registrados. Una publicacion sin ofertas
+     * solo exporta su Necesidad finalizada.
+     *
+     * @return array{0: string, 1: string} [ruta del ZIP temporal, nombre del archivo]
+     */
+    public function construirZipGeneral(Proceso $proceso, User $usuario): array
+    {
+        abort_unless($this->puedeDescargar($proceso, $usuario), 403, 'No tiene permiso para descargar las ofertas.');
+        abort_unless($proceso->publicaciones()->whereNotNull('ofertas_registradas_en')->exists(), 404, 'Aún no hay ofertas registradas.');
+
+        $zipRuta = tempnam(sys_get_temp_dir(), 'ofertas_');
+        $zip = new \ZipArchive;
+        abort_unless($zip->open($zipRuta, \ZipArchive::OVERWRITE) === true, 500, 'No se pudo crear el ZIP.');
+        $temporales = [];
+        $usados = [];
+        [$cantidadPublicaciones, $total] = $this->agregarOfertasAlZip($zip, $proceso, '', $temporales, $usados);
         $zip->close();
 
         DB::table('auditoria')->insert([
@@ -533,7 +567,7 @@ class ServicioOferta
             'evento' => 'proceso.ofertas_zip_descargado',
             'entidad' => 'procesos',
             'entidad_id' => $proceso->id,
-            'valores_nuevos' => json_encode(['publicaciones' => $publicaciones->count(), 'archivos_ofertas' => $total]),
+            'valores_nuevos' => json_encode(['publicaciones' => $cantidadPublicaciones, 'archivos_ofertas' => $total]),
             'ip' => request()->ip(),
         ]);
 

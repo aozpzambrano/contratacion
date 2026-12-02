@@ -13,4 +13,9 @@ class Proveedor extends Model
     protected $table = 'proveedores';
 
     protected $fillable = ['ruc', 'razon_social', 'activo'];
+
+    public function ofertas(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(Oferta::class, 'proveedor_id');
+    }
 }

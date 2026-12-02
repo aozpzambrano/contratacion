@@ -6,6 +6,7 @@ use App\Models\Documento;
 use App\Models\Proceso;
 use App\Models\User;
 use DomainException;
+use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -13,23 +14,60 @@ use Illuminate\Support\Str;
 use ZipArchive;
 
 /**
- * "Generar Expediente Publicacion": un .zip con los documentos del proceso y los documentos fijos que Compras elija.
+ * "Generar Expediente": un .zip con los documentos del proceso y los documentos para publicar (fijos) que se elijan, ordenados por fases.
+ *
+ *   Fase Preparatoria/            01. Informe de Necesidad ... 08. Stock de Bodega, el Memorando de solicitud de publicacion
+ *                                 y los documentos para publicar (en la raiz de la fase) y la carpeta "Otros documentos"
+ *   Fase Precontractual/          09. Publicacion para la recepcion de ofertas (con las ofertas), 10. Revision y recomendacion
+ *                                 de seleccion, 11. POA, 12. PAC, 13. Certificacion Presupuestaria, 14. Autorizacion de Inicio,
+ *                                 el Check List en la raiz y la carpeta "Otros documentos"
+ *
  * Documentos del proceso: la version vigente (o el PDF legalizado si lo tienen). Plantillas: rellenadas con el proceso.
  */
 class ServicioExpedientePublicacion
 {
+    public const FASE_PREPARATORIA = 'Fase Preparatoria';
+
+    public const FASE_PRECONTRACTUAL = 'Fase Precontractual';
+
+    public const OTROS = 'Otros documentos';
+
+    private const F09 = '09. Publicación para la recepción de ofertas';
+
+    private const F10 = '10. Revisión y recomendación de selección';
+
     /**
-     * Carpetas del zip por tipo de documento, en este orden. Lo que no figura aqui (memorando de solicitud de
-     * publicacion, otros documentos y los documentos fijos) va suelto, sin numeracion y sin carpeta.
+     * Ubicacion de cada tipo de documento: [fase, carpeta]. Carpeta null = raiz de la fase. Lo que no figura aqui va a la
+     * carpeta "Otros documentos" de la fase que le corresponde.
      */
-    public const CARPETAS = [
-        'INFORME_NECESIDAD' => '01. Informe de Necesidad',
-        'ESPECIFICACIONES_TECNICAS' => '02. Especificaciones Técnicas',
-        'DISTRIBUTIVO' => '03. Distributivo',
-        'FICHAS_TECNICAS' => '04. Fichas',
-        'CERTIFICADO_NO_CATALOGADO' => '05. Certificado de no catalogado',
-        'VALIDACION_FIRMAS_ELECTRONICAS' => '06. Validación de Firmas',
-        'AUTORIZACION_REQUERIMIENTO' => '07. Autorización del Requerimiento',
+    public const UBICACION = [
+        'INFORME_NECESIDAD' => [self::FASE_PREPARATORIA, '01. Informe de Necesidad'],
+        'ESPECIFICACIONES_TECNICAS' => [self::FASE_PREPARATORIA, '02. Especificaciones Técnicas'],
+        'DISTRIBUTIVO' => [self::FASE_PREPARATORIA, '03. Distributivo'],
+        'FICHAS_TECNICAS' => [self::FASE_PREPARATORIA, '04. Fichas'],
+        'CERTIFICADO_NO_CATALOGADO' => [self::FASE_PREPARATORIA, '05. Certificado de no catalogado'],
+        'VALIDACION_FIRMAS_ELECTRONICAS' => [self::FASE_PREPARATORIA, '06. Validación de Firmas'],
+        'AUTORIZACION_REQUERIMIENTO' => [self::FASE_PREPARATORIA, '07. Autorización del Requerimiento'],
+        'STOCK_BODEGA' => [self::FASE_PREPARATORIA, '08. Stock de Bodega'],
+        'MEMORANDO_SOLICITUD_PUBLICACION' => [self::FASE_PREPARATORIA, null],
+        'PERSONAL_DESIGNACION' => [self::FASE_PRECONTRACTUAL, self::F09],
+        'HOJA_RUTA_SOLICITUD_PUBLICACION' => [self::FASE_PRECONTRACTUAL, self::F09],
+        'MEMORANDO_RESPUESTA_PUBLICACION' => [self::FASE_PRECONTRACTUAL, self::F09],
+        'PUBLICACION_NECESIDAD' => [self::FASE_PRECONTRACTUAL, self::F09],
+        'NOTIFICACION_CORREO' => [self::FASE_PRECONTRACTUAL, self::F09],
+        'NECESIDAD_CONTRATACION_FINALIZADA' => [self::FASE_PRECONTRACTUAL, self::F09],
+        'MEMORANDO_SOLICITUD_DESIGNACION_COMISION' => [self::FASE_PRECONTRACTUAL, self::F10],
+        'MEMORANDO_DESIGNACION_COMISION' => [self::FASE_PRECONTRACTUAL, self::F10],
+        'MEMORANDO_REMISION_INFORME' => [self::FASE_PRECONTRACTUAL, self::F10],
+        'INFORME_SELECCION_PROVEEDOR' => [self::FASE_PRECONTRACTUAL, self::F10],
+        'ACTA_RECEPCION_PROFORMAS' => [self::FASE_PRECONTRACTUAL, self::F10],
+        'VALIDACION_FIRMAS_INFORME' => [self::FASE_PRECONTRACTUAL, self::F10],
+        'HOJA_RUTA_INFORME_SELECCION' => [self::FASE_PRECONTRACTUAL, self::F10],
+        'CERTIFICACION_POA' => [self::FASE_PRECONTRACTUAL, '11. POA'],
+        'PAC' => [self::FASE_PRECONTRACTUAL, '12. PAC'],
+        'CERTIFICACION_PRESUPUESTARIA' => [self::FASE_PRECONTRACTUAL, '13. Certificación Presupuestaria'],
+        'AUTORIZACION_GASTO' => [self::FASE_PRECONTRACTUAL, '14. Autorización del gasto e inicio del procedimiento'],
+        'CHECKLIST' => [self::FASE_PRECONTRACTUAL, null],
     ];
 
     /** Orden en que se muestran los documentos del proceso (modal de la unidad, Documentos y descarga del expediente). */
@@ -57,6 +95,7 @@ class ServicioExpedientePublicacion
     public function __construct(
         private readonly ServicioDocumentoFijo $fijos,
         private readonly ServicioDocumento $documentos,
+        private readonly ServicioOferta $ofertas,
     ) {}
 
     /**
@@ -83,46 +122,151 @@ class ServicioExpedientePublicacion
     }
 
     /**
-     * Elementos que se pueden incluir, en orden: documentos del proceso y luego los fijos.
+     * Elementos que se pueden incluir, ordenados por fase y carpeta (ver UBICACION): documentos del proceso, ofertas y
+     * documentos fijos. Cada uno trae su fase y carpeta (null = raiz de la fase).
      *
-     * @return Collection<string, array{clave: string, etiqueta: string, marcado: bool}>
+     * @return Collection<string, array{clave: string, etiqueta: string, marcado: bool, fase: string, carpeta: ?string, tipo_en_nombre: bool}>
      */
     public function opciones(Proceso $proceso, ?User $usuario = null): Collection
     {
-        $opciones = collect();
+        $items = collect();
+        // con las ofertas en el expediente, la Necesidad finalizada de cada publicacion ya va dentro de ellas
+        $conOfertas = $usuario === null ? $this->tieneOfertas($proceso) : $this->ofertas->puedeDescargarTodas($proceso, $usuario);
+        $conPublicacion = $proceso->publicaciones()->exists();
 
         $docs = Documento::query()
             ->where('proceso_id', $proceso->id)
             ->whereHas('estadoDocumento', fn ($q) => $q->where('codigo', '!=', 'ANULADO'))
             ->whereNotNull('version_actual_id')
-            ->with(['tipoDocumento', 'estadoDocumento', 'versionActual.archivo'])
+            ->with(['tipoDocumento.fase', 'estadoDocumento', 'versionActual.archivo'])
             ->orderBy('id')
-            ->get()
-            ->sortBy(fn (Documento $d) => self::posicionTipo($d->tipoDocumento->codigo), SORT_REGULAR)
-            ->values();
+            ->get();
 
+        $momentoPrecontractual = $this->primeraEntradaPrecontractual($proceso);
         foreach ($docs as $doc) {
-            $nombreTipo = $doc->tipoDocumento->nombre;
-            $etiqueta = ($doc->titulo && $doc->titulo !== $nombreTipo && $doc->titulo !== $doc->tipoDocumento->codigo)
-                ? "{$nombreTipo}: {$doc->titulo}" : $nombreTipo;
-            $opciones->put("doc_{$doc->id}", [
-                'clave' => "doc_{$doc->id}",
-                'etiqueta' => $etiqueta,
-                'marcado' => true,
-            ]);
+            $tipo = $doc->tipoDocumento->codigo;
+            if ($conOfertas && $tipo === 'NECESIDAD_CONTRATACION_FINALIZADA') {
+                continue;
+            }
+
+            [$fase, $carpeta] = $this->ubicar($doc, $momentoPrecontractual);
+            $items->push($this->opcion("doc_{$doc->id}", $this->etiquetaDocumento($doc), $fase, $carpeta, $tipo));
+
+            // el Memorando de solicitud de publicacion tambien va con la publicacion de las ofertas
+            if ($tipo === 'MEMORANDO_SOLICITUD_PUBLICACION' && $conPublicacion) {
+                $items->push($this->opcion("dup_{$doc->id}", $this->etiquetaDocumento($doc), self::FASE_PRECONTRACTUAL, self::F09, $tipo));
+            }
         }
 
-        // los documentos fijos son solo para Compras (sin usuario se listan todos)
+        if ($conOfertas && $this->tieneOfertas($proceso)) {
+            $items->push($this->opcion('ofertas', 'Ofertas recibidas (como «Descargar ofertas (ZIP)»)', self::FASE_PRECONTRACTUAL, self::F09, 'OFERTAS'));
+        }
+
+        // los documentos fijos son solo para Compras (sin usuario se listan todos): van en la raiz de la Fase Preparatoria
         $fijos = $usuario === null || $this->fijos->puedeVer($proceso, $usuario) ? $this->fijos->disponibles($proceso) : collect();
         foreach ($fijos as $fijo) {
-            $opciones->put("fijo_{$fijo->id}", [
-                'clave' => "fijo_{$fijo->id}",
-                'etiqueta' => $fijo->nombre.($fijo->es_plantilla ? ' (se completa con los datos del proceso)' : ''),
-                'marcado' => true,
-            ]);
+            $items->push($this->opcion("fijo_{$fijo->id}", $fijo->nombre.($fijo->es_plantilla ? ' (se completa con los datos del proceso)' : ''), self::FASE_PREPARATORIA, null, 'FIJO'));
         }
 
-        return $opciones;
+        // Carpetas con varios tipos: el nombre del archivo lleva el tipo para identificarlo
+        $tiposPorCarpeta = $items->groupBy(fn ($o) => $o['fase'].'/'.($o['carpeta'] ?? ''))->map(fn ($g) => $g->pluck('_tipo')->unique()->count());
+        $orden = $items->map(function ($o, $i) use ($tiposPorCarpeta) {
+            $o['tipo_en_nombre'] = $o['carpeta'] === null || ($tiposPorCarpeta[$o['fase'].'/'.$o['carpeta']] ?? 1) > 1;
+
+            return [$o, $i];
+        })->sortBy(fn ($par) => [
+            $par[0]['fase'] === self::FASE_PREPARATORIA ? 0 : 1,
+            $par[0]['carpeta'] === null ? 'zy' : ($par[0]['carpeta'] === self::OTROS ? 'zz' : $par[0]['carpeta']),
+            $par[0]['_tipo'] === 'FIJO' ? 1 : 0,
+            self::posicionTipo($par[0]['_tipo']),
+            $par[1],
+        ], SORT_REGULAR);
+
+        return $orden->mapWithKeys(function ($par) {
+            $o = $par[0];
+            unset($o['_tipo']);
+
+            return [$o['clave'] => $o];
+        });
+    }
+
+    /** @return array{clave: string, etiqueta: string, marcado: bool, fase: string, carpeta: ?string, _tipo: string} */
+    private function opcion(string $clave, string $etiqueta, string $fase, ?string $carpeta, string $tipo): array
+    {
+        return ['clave' => $clave, 'etiqueta' => $etiqueta, 'marcado' => true, 'fase' => $fase, 'carpeta' => $carpeta, '_tipo' => $tipo];
+    }
+
+    private function etiquetaDocumento(Documento $doc): string
+    {
+        $nombreTipo = $doc->tipoDocumento->nombre;
+
+        return ($doc->titulo && $doc->titulo !== $nombreTipo && $doc->titulo !== $doc->tipoDocumento->codigo)
+            ? "{$nombreTipo}: {$doc->titulo}" : $nombreTipo;
+    }
+
+    private function tieneOfertas(Proceso $proceso): bool
+    {
+        return $proceso->publicaciones()->whereNotNull('ofertas_registradas_en')->exists();
+    }
+
+    /** [fase, carpeta] del documento: segun su tipo; "Otros documentos" y los tipos sin carpeta propia van a "Otros documentos" de su fase. */
+    private function ubicar(Documento $doc, ?string $momentoPrecontractual): array
+    {
+        $tipo = $doc->tipoDocumento;
+        if (isset(self::UBICACION[$tipo->codigo])) {
+            return self::UBICACION[$tipo->codigo];
+        }
+
+        if ($tipo->codigo === ServicioDocumento::TIPO_OTROS) {
+            // Los de la Comision Tecnica, o cargados despues de iniciada la fase Precontractual, son de esa fase
+            $precontractual = User::find($doc->creado_por)?->tieneRol('COMISION_TECNICA')
+                || ($momentoPrecontractual !== null && $doc->created_at !== null && $doc->created_at->gt(Carbon::parse($momentoPrecontractual)));
+        } else {
+            $precontractual = $tipo->fase?->codigo !== 'PREPARATORIA';
+        }
+
+        return [$precontractual ? self::FASE_PRECONTRACTUAL : self::FASE_PREPARATORIA, self::OTROS];
+    }
+
+    private function primeraEntradaPrecontractual(Proceso $proceso): ?string
+    {
+        $momento = DB::table('historial_estados_proceso as h')
+            ->join('estados_macro as m', 'm.id', '=', 'h.estado_macro_id')
+            ->where('h.proceso_id', $proceso->id)->where('m.codigo', 'PRECONTRACTUAL')
+            ->min('h.created_at');
+
+        return $momento ? (string) $momento : null;
+    }
+
+    /**
+     * Estructura para el formulario: por fase, sus carpetas (en orden) con las opciones de cada una. Las carpetas "sin carpeta"
+     * (raiz de la fase) se muestran como "Documentos de la fase".
+     *
+     * @return array<int, array{fase: string, carpetas: array<int, array{campo: string, titulo: string, opciones: array<string, string>}>}>
+     */
+    public function estructura(Proceso $proceso, ?User $usuario = null): array
+    {
+        return $this->agrupar($this->opciones($proceso, $usuario));
+    }
+
+    /** @param Collection<string, array<string, mixed>> $opciones */
+    private function agrupar(Collection $opciones): array
+    {
+        $fases = [];
+        $n = 0;
+        foreach ($opciones->groupBy('fase') as $fase => $deFase) {
+            $carpetas = [];
+            foreach ($deFase->groupBy(fn ($o) => $o['carpeta'] ?? '') as $carpeta => $deCarpeta) {
+                $carpetas[] = [
+                    'campo' => 'carpeta_'.$n++,
+                    'titulo' => $carpeta === '' ? 'Documentos de la fase (raíz)' : $carpeta,
+                    'opciones' => $deCarpeta->pluck('etiqueta', 'clave')->all(),
+                ];
+            }
+            $fases[] = ['fase' => $fase, 'carpetas' => $carpetas];
+        }
+
+        return $fases;
     }
 
     /** @return array<int, string> claves marcadas por defecto */
@@ -152,70 +296,6 @@ class ServicioExpedientePublicacion
         return $this->construirZip($proceso, $usuario, $disponibles, $claves, 'expediente.publicacion_generado', 'Expediente_Publicacion_');
     }
 
-    /** Fase del proceso (codigo) segun su macro estado. */
-    private function codigoFase(Proceso $proceso): ?string
-    {
-        return DB::table('estados_macro as em')->join('fases as f', 'f.id', '=', 'em.fase_id')
-            ->where('em.id', $proceso->estado_macro_id)->value('f.codigo');
-    }
-
-    /** Boton "Fase Preparatoria": Compras, una vez el proceso salio de la fase preparatoria (ya esta en Precontractual o despues). */
-    public function puedeGenerarFasePreparatoria(Proceso $proceso, User $usuario): bool
-    {
-        return $usuario->activo
-            && ($usuario->tieneRol('COMPRAS_JEFE') || $usuario->tieneRol('COMPRAS_ANALISTA'))
-            && $usuario->tienePermiso('expedientes.generar_publicacion')
-            && $this->documentos->puedeVerProceso($proceso, $usuario)
-            && ! in_array($this->codigoFase($proceso), [null, 'PREPARATORIA'], true);
-    }
-
-    /**
-     * Elementos del zip de la Fase Preparatoria: documentos de esa fase (incluidos los "Otros documentos" cargados antes de
-     * remitir las ofertas) y los documentos fijos.
-     *
-     * @return Collection<string, array{clave: string, etiqueta: string, marcado: bool}>
-     */
-    public function opcionesFasePreparatoria(Proceso $proceso): Collection
-    {
-        $codigos = array_merge(self::ORDEN_TIPOS, ['OTROS']);
-        $opciones = $this->opciones($proceso)->filter(function (array $o) use ($codigos, $proceso) {
-            if (! str_starts_with($o['clave'], 'doc_')) {
-                return true; // documentos fijos
-            }
-            $doc = Documento::with('tipoDocumento')->where('proceso_id', $proceso->id)->find((int) substr($o['clave'], 4));
-            $tipo = $doc?->tipoDocumento->codigo;
-            if (! in_array($tipo, $codigos, true)) {
-                return false;
-            }
-
-            if ($tipo !== 'OTROS') {
-                return true;
-            }
-
-            // "Otros" de la fase preparatoria: los de la Comision Tecnica pertenecen a la fase precontractual
-            return ! User::find($doc->creado_por)?->tieneRol('COMISION_TECNICA');
-        });
-
-        return $opciones;
-    }
-
-    /**
-     * @return array{0: string, 1: string} [ruta del zip temporal, "FasePreparatoria-<codigo>.zip"]
-     */
-    public function generarFasePreparatoria(Proceso $proceso, User $usuario): array
-    {
-        if (! $this->puedeGenerarFasePreparatoria($proceso, $usuario)) {
-            throw new DomainException('No puede generar el expediente de la fase preparatoria en este momento.');
-        }
-
-        $disponibles = $this->opcionesFasePreparatoria($proceso);
-        if ($disponibles->isEmpty()) {
-            throw new DomainException('El proceso no tiene documentos de la fase preparatoria.');
-        }
-
-        return $this->construirZip($proceso, $usuario, $disponibles, $disponibles->keys()->all(), 'expediente.fase_preparatoria_generado', 'FasePreparatoria-');
-    }
-
     /** @return array{0: string, 1: string} */
     private function construirZip(Proceso $proceso, User $usuario, Collection $disponibles, array $claves, string $evento, string $prefijo): array
     {
@@ -229,14 +309,25 @@ class ServicioExpedientePublicacion
         $usados = [];
         try {
             foreach ($disponibles->keys()->intersect($claves) as $clave) {
-                [$contenido, $nombre, $temporal, $carpeta] = str_starts_with($clave, 'doc_')
-                    ? $this->documentoDelProceso((int) substr($clave, 4), $proceso)
-                    : $this->documentoFijo((int) substr($clave, 5), $proceso);
+                $opcion = $disponibles[$clave];
+                $directorio = $opcion['fase'].($opcion['carpeta'] ? '/'.$opcion['carpeta'] : '');
+
+                if ($clave === 'ofertas') {
+                    // mismas carpetas que "Descargar ofertas (ZIP)", dentro de la carpeta 09
+                    $this->ofertas->agregarOfertasAlZip($zip, $proceso, $directorio.'/Ofertas', $temporales, $usados);
+
+                    continue;
+                }
+
+                [$contenido, $nombre, $temporal] = match (true) {
+                    str_starts_with($clave, 'fijo_') => $this->documentoFijo((int) substr($clave, 5), $proceso),
+                    default => $this->documentoDelProceso((int) substr($clave, 4), $proceso, (bool) $opcion['tipo_en_nombre']),
+                };
                 if ($temporal) {
                     $temporales[] = $contenido;
                 }
 
-                $nombreZip = $this->nombreUnico(($carpeta ? $carpeta.'/' : '').$nombre, $usados);
+                $nombreZip = $this->nombreUnico($directorio.'/'.$nombre, $usados);
                 $usados[] = $nombreZip;
                 $zip->addFile($contenido, $nombreZip);
             }
@@ -266,8 +357,8 @@ class ServicioExpedientePublicacion
         return [$ruta, "{$prefijo}{$codigo}.zip"];
     }
 
-    /** @return array{0: string, 1: string, 2: bool, 3: ?string} [ruta local, nombre, temporal, carpeta] */
-    private function documentoDelProceso(int $id, Proceso $proceso): array
+    /** @return array{0: string, 1: string, 2: bool} [ruta local, nombre, temporal] */
+    private function documentoDelProceso(int $id, Proceso $proceso, bool $tipoEnNombre): array
     {
         $doc = Documento::query()->where('proceso_id', $proceso->id)->with(['tipoDocumento', 'estadoDocumento', 'versionActual.archivo'])->findOrFail($id);
 
@@ -282,23 +373,22 @@ class ServicioExpedientePublicacion
         $local = tempnam(sys_get_temp_dir(), 'exp_');
         file_put_contents($local, $disco->get($archivo->ruta));
 
-        $carpeta = self::CARPETAS[$doc->tipoDocumento->codigo] ?? null;
         $conTitulo = $doc->titulo && $doc->titulo !== $doc->tipoDocumento->nombre && $doc->titulo !== $doc->tipoDocumento->codigo;
-        // En su carpeta basta el nombre del archivo cargado; suelto, se antepone el tipo para identificarlo.
-        $base = Str::slug($carpeta && $conTitulo ? $doc->titulo : $doc->tipoDocumento->nombre.($conTitulo ? '_'.$doc->titulo : ''), '_');
+        // En una carpeta de un solo tipo basta el nombre del archivo cargado; si mezcla tipos (o va suelto), se antepone el tipo.
+        $base = Str::slug(! $tipoEnNombre && $conTitulo ? $doc->titulo : $doc->tipoDocumento->nombre.($conTitulo ? '_'.$doc->titulo : ''), '_');
         $base = $base !== '' ? $base : Str::slug($doc->tipoDocumento->nombre, '_');
 
-        return [$local, Str::limit($base, 120, '').'.'.$archivo->extension, true, $carpeta];
+        return [$local, Str::limit($base, 120, '').'.'.$archivo->extension, true];
     }
 
-    /** @return array{0: string, 1: string, 2: bool, 3: ?string} */
+    /** @return array{0: string, 1: string, 2: bool} [ruta local, nombre, temporal] */
     private function documentoFijo(int $id, Proceso $proceso): array
     {
         $fijo = \App\Models\DocumentoFijo::query()->where('tipo_proceso_id', $proceso->tipo_proceso_id)->with('archivo')->findOrFail($id);
         [$ruta, $nombre] = $this->fijos->archivoParaProceso($fijo, $proceso);
 
         // La copia local es siempre un temporal propio de este zip.
-        return [$ruta, $nombre, true, null];
+        return [$ruta, $nombre, true];
     }
 
     /** Nombre unico dentro del zip conservando la carpeta (los repetidos reciben un sufijo _2, _3...). */

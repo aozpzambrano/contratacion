@@ -149,7 +149,7 @@ class ServicioDocumentoFijo
     {
         if (! $usuario->activo || ! $usuario->tienePermiso('catalogos.editar')) {
             Storage::disk(ServicioDocumento::DISCO)->delete($rutaTemporal);
-            throw new DomainException('No tiene permiso para modificar los documentos fijos.');
+            throw new DomainException('No tiene permiso para modificar los documentos para publicar.');
         }
 
         $disco = Storage::disk(ServicioDocumento::DISCO);

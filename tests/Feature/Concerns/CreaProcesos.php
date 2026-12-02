@@ -81,7 +81,7 @@ trait CreaProcesos
      * La unidad requirente remite los documentos legalizados (PARA_LEGALIZAR): PDF firmados de lo que falta
      * legalizar, memorando y datos de la solicitud. Requiere Storage::fake del disco "documentos".
      */
-    private function remitirLegalizados(Proceso $p, User $unidad, array $horas = [24, 48], string $numero = 'AIL-GER-2026-001-M', array $distributivos = []): void
+    private function remitirLegalizados(Proceso $p, User $unidad, array $horas = [24, 48], string $numero = 'AIL-GER-2026-001-M', array $distributivos = [], array $personal = []): void
     {
         $legalizados = [];
         foreach (app(ServicioDocumento::class)->documentosPorLegalizar($p) as $documento) {
@@ -100,6 +100,6 @@ trait CreaProcesos
             }
         }
 
-        app(ServicioLegalizacion::class)->remitir($p->fresh(), $unidad, $legalizados, $this->pdfTemporal('memorando.pdf'), $numero, $horas, $adicionales, $distributivos);
+        app(ServicioLegalizacion::class)->remitir($p->fresh(), $unidad, $legalizados, $this->pdfTemporal('memorando.pdf'), $numero, $horas, $adicionales, $distributivos, $personal ?: $this->pdfTemporal('personal_designacion.pdf'));
     }
 }

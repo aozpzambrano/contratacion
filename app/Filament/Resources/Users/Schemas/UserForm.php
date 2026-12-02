@@ -51,7 +51,10 @@ class UserForm
                     Toggle::make('activo')
                         ->label('Activo')
                         ->helperText('Un usuario inactivo no puede ingresar ni ejercer permisos. No se elimina para conservar la trazabilidad.')
-                        ->default(true),
+                        ->default(true)
+                        // nadie se desactiva a si mismo
+                        ->disabled(fn (?\Illuminate\Database\Eloquent\Model $record): bool => $record !== null && $record->getKey() === auth()->id())
+                        ->dehydrated(fn (?\Illuminate\Database\Eloquent\Model $record): bool => $record === null || $record->getKey() !== auth()->id()),
                 ]),
             Section::make('Roles')
                 ->description('Los permisos de cada rol se administran en Roles.')

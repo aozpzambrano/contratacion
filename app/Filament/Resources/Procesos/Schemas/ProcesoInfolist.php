@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Procesos\Schemas;
 
+use App\Services\ServicioInformeComision;
 use App\Services\ServicioOferta;
 use App\Services\ServicioRemisionOfertas;
 use Filament\Infolists\Components\RepeatableEntry;
@@ -39,6 +40,22 @@ class ProcesoInfolist
 
                             return 'Según el mayor monto total entre las ofertas recibidas (USD '
                                 .number_format($d['monto'], 2, ',', '.').') se deberá conformar: '.$d['nombre'].'.';
+                        }),
+                ]),
+            // Declaratoria de la oferta seleccionada (informe de seleccion): solo Compras, comision y administracion
+            Section::make('Oferta seleccionada')
+                ->columnSpanFull()
+                ->icon('heroicon-o-trophy')
+                ->iconColor('success')
+                ->visible(fn ($record) => ! ServicioOferta::esSoloUnidad(auth()->user())
+                    && app(ServicioInformeComision::class)->ofertaGanadora($record) !== null)
+                ->schema([
+                    TextEntry::make('aviso_ganadora')
+                        ->hiddenLabel()
+                        ->state(function ($record) {
+                            $informes = app(ServicioInformeComision::class);
+
+                            return 'La Comisión Técnica declaró como oferta seleccionada: '.$informes->textoOferta($informes->ofertaGanadora($record)).'.';
                         }),
                 ]),
             Grid::make(['default' => 1, 'lg' => 2])
@@ -130,7 +147,7 @@ class ProcesoInfolist
                             $porPublicacion = app(ServicioOferta::class)->resumen($record)
                                 ->map(fn ($o) => $o + [
                                     'total_texto' => '$ '.number_format($o['total'], 2, '.', ','),
-                                    'entrega_texto' => $o['fecha_entrega']?->format('d/m/Y H:i') ?? '-',
+                                    'entrega_texto' => $o['fecha_entrega']?->copy()->setTimezone(config('app.zona_usuario'))->format('d/m/Y H:i') ?? '-',
                                     'detalle_tabla' => $o['items'],
                                     'zip' => $o['archivos'] === [] ? null : ['url' => route('ofertas.descargar_zip', $o['id']), 'archivos' => count($o['archivos'])],
                                 ])

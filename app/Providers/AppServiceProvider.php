@@ -6,6 +6,7 @@ use App\Models\Documento;
 use App\Models\DocumentoFijo;
 use App\Models\Permiso;
 use App\Models\Proceso;
+use App\Models\Proveedor;
 use App\Models\RequisitoTransicion;
 use App\Models\Rol;
 use App\Models\TipoDocumento;
@@ -16,6 +17,7 @@ use App\Policies\PermisoPolicy;
 use App\Policies\ProcesoPolicy;
 use App\Policies\RequisitoTransicionPolicy;
 use App\Policies\RolPolicy;
+use App\Policies\ProveedorPolicy;
 use App\Policies\TipoDocumentoPolicy;
 use App\Policies\UserPolicy;
 use Filament\Support\Facades\FilamentTimezone;
@@ -32,7 +34,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         // La BD guarda en UTC (timestamptz); el panel muestra la hora de Ecuador.
-        FilamentTimezone::set('America/Guayaquil');
+        FilamentTimezone::set(config('app.zona_usuario'));
 
         Gate::policy(User::class, UserPolicy::class);
         Gate::policy(Rol::class, RolPolicy::class);
@@ -40,6 +42,7 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(Proceso::class, ProcesoPolicy::class);
         Gate::policy(Documento::class, DocumentoPolicy::class);
         Gate::policy(TipoDocumento::class, TipoDocumentoPolicy::class);
+        Gate::policy(Proveedor::class, ProveedorPolicy::class);
         Gate::policy(DocumentoFijo::class, DocumentoFijoPolicy::class);
         Gate::policy(RequisitoTransicion::class, RequisitoTransicionPolicy::class);
 

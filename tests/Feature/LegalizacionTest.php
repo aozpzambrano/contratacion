@@ -185,7 +185,7 @@ class LegalizacionTest extends TestCase
         ];
 
         try {
-            $this->legalizacion->remitir($this->proceso, $this->unidad, $legalizados, $this->pdfTemporal('memorando.pdf'), 'AIL-2', [24]);
+            $this->legalizacion->remitir($this->proceso, $this->unidad, $legalizados, $this->pdfTemporal('memorando.pdf'), 'AIL-2', [24], [], [], $this->pdfTemporal('personal.pdf'));
             $this->fail('Debio rechazar un archivo que no es PDF');
         } catch (DomainException $e) {
             $this->assertStringContainsString('Formatos aceptados: PDF', $e->getMessage());
@@ -204,7 +204,7 @@ class LegalizacionTest extends TestCase
             $this->especificaciones->id => $this->pdfTemporal('b.pdf'),
         ];
         try {
-            $this->legalizacion->remitir($this->proceso, $this->unidad, $legalizados, $this->pdfTemporal('memorando.pdf'), 'AIL-2', [24]);
+            $this->legalizacion->remitir($this->proceso, $this->unidad, $legalizados, $this->pdfTemporal('memorando.pdf'), 'AIL-2', [24], [], [], $this->pdfTemporal('personal.pdf'));
             $this->fail('Debio rechazar un PDF falso');
         } catch (DomainException $e) {
             $this->assertStringContainsString('no es un PDF valido', $e->getMessage());
@@ -247,7 +247,7 @@ class LegalizacionTest extends TestCase
         try {
             $this->legalizacion->remitir(
                 $this->proceso, $this->unidad, $legalizados, $this->pdfTemporal('m.pdf'), 'AIL-7', [24],
-                [$fichas => [$this->pdfTemporal('f1.pdf'), $this->pdfTemporal('f2.pdf')]]
+                [$fichas => [$this->pdfTemporal('f1.pdf'), $this->pdfTemporal('f2.pdf')]], [], $this->pdfTemporal('personal.pdf')
             );
             $this->fail('Debio exigir los demas documentos');
         } catch (DomainException $e) {

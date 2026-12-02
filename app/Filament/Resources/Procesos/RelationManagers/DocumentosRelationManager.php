@@ -10,6 +10,7 @@ use App\Services\ServicioDocumentoFijo;
 use App\Services\ServicioExpedientePublicacion;
 use DomainException;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
@@ -17,7 +18,9 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 
@@ -107,37 +110,50 @@ class DocumentosRelationManager extends RelationManager
                     ->color('success')
                     ->visible(fn () => app(ServicioExpedientePublicacion::class)->puedeGenerar($this->getOwnerRecord(), auth()->user()))
                     ->modalHeading('Generar Expediente')
-                    ->modalDescription('Todos los documentos vienen marcados; desmarque los que no desee incluir en el archivo .zip.')
+                    ->modalDescription('Los documentos se ordenan por fase y carpeta, tal como quedarán en el archivo .zip. Todos vienen marcados; desmarque los que no desee incluir.')
                     ->modalSubmitActionLabel('Generar y descargar')
-                    ->modalWidth('2xl')
-                    ->fillForm(fn () => ['elementos' => app(ServicioExpedientePublicacion::class)->marcadasPorDefecto($this->getOwnerRecord(), auth()->user())])
-                    ->schema(fn () => [
-                        CheckboxList::make('elementos')
-                            ->label('Documentos')
-                            ->options(app(ServicioExpedientePublicacion::class)->opciones($this->getOwnerRecord(), auth()->user())->pluck('etiqueta', 'clave'))
-                            ->required(),
-                    ])
+                    ->modalWidth('3xl')
+                    ->fillForm(function () {
+                        $datos = [];
+                        foreach (app(ServicioExpedientePublicacion::class)->estructura($this->getOwnerRecord(), auth()->user()) as $i => $fase) {
+                            $datos["fase_{$i}"] = true;
+                            foreach ($fase['carpetas'] as $c) {
+                                $datos[$c['campo']] = array_keys($c['opciones']);
+                            }
+                        }
+
+                        return $datos;
+                    })
+                    ->schema(fn () => collect(app(ServicioExpedientePublicacion::class)->estructura($this->getOwnerRecord(), auth()->user()))
+                        ->map(function (array $fase, int $i) {
+                            $claves = collect($fase['carpetas'])->mapWithKeys(fn (array $c) => [$c['campo'] => array_keys($c['opciones'])]);
+                            // el check de la fase queda marcado solo si todas las casillas de todas sus carpetas lo estan
+                            $completa = fn (Get $get) => $claves->every(fn (array $todas, string $campo) => array_diff($todas, (array) $get($campo)) === []);
+
+                            return Section::make($fase['fase'])
+                                ->collapsible()
+                                ->schema([
+                                    Checkbox::make("fase_{$i}")
+                                        ->label('Seleccionar todos los documentos de la '.$fase['fase'])
+                                        ->live()
+                                        ->afterStateUpdated(function ($state, Set $set) use ($claves) {
+                                            foreach ($claves as $campo => $todas) {
+                                                $set($campo, $state ? $todas : []);
+                                            }
+                                        }),
+                                    ...collect($fase['carpetas'])->map(fn (array $c) => CheckboxList::make($c['campo'])
+                                        ->label($c['titulo'])
+                                        ->options($c['opciones'])
+                                        ->live()
+                                        ->afterStateUpdated(fn (Get $get, Set $set) => $set("fase_{$i}", $completa($get))))->all(),
+                                ]);
+                        })
+                        ->all())
                     ->action(function (array $data) {
                         try {
                             [$ruta, $nombre] = app(ServicioExpedientePublicacion::class)->generar(
-                                $this->getOwnerRecord(), auth()->user(), (array) ($data['elementos'] ?? [])
+                                $this->getOwnerRecord(), auth()->user(), collect($data)->filter(fn ($v, $k) => str_starts_with((string) $k, 'carpeta_'))->flatten()->values()->all()
                             );
-                        } catch (DomainException $e) {
-                            Notification::make()->title('No se pudo generar el expediente')->body($e->getMessage())->danger()->send();
-
-                            return null;
-                        }
-
-                        return app(ServicioDocumentoFijo::class)->entregar($ruta, $nombre, true);
-                    }),
-                Action::make('generar_fase_preparatoria')
-                    ->label('Fase Preparatoria')
-                    ->icon('heroicon-o-archive-box-arrow-down')
-                    ->color('gray')
-                    ->visible(fn () => app(ServicioExpedientePublicacion::class)->puedeGenerarFasePreparatoria($this->getOwnerRecord(), auth()->user()))
-                    ->action(function () {
-                        try {
-                            [$ruta, $nombre] = app(ServicioExpedientePublicacion::class)->generarFasePreparatoria($this->getOwnerRecord(), auth()->user());
                         } catch (DomainException $e) {
                             Notification::make()->title('No se pudo generar el expediente')->body($e->getMessage())->danger()->send();
 

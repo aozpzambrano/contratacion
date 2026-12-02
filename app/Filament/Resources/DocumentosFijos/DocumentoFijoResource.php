@@ -38,11 +38,11 @@ class DocumentoFijoResource extends Resource
 
     protected static ?string $slug = 'documentos-fijos';
 
-    protected static ?string $modelLabel = 'documento fijo';
+    protected static ?string $modelLabel = 'documento para publicar';
 
-    protected static ?string $pluralModelLabel = 'documentos fijos del proceso';
+    protected static ?string $pluralModelLabel = 'documentos para publicar';
 
-    protected static ?string $navigationLabel = 'Documentos fijos del proceso';
+    protected static ?string $navigationLabel = 'Documentos para publicar';
 
     protected static ?string $recordTitleAttribute = 'nombre';
 

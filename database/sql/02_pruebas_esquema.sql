@@ -305,8 +305,8 @@ BEGIN
     INSERT INTO oferta_items (proceso_id,oferta_id,proceso_item_id,precio_unitario) VALUES (v_p,v_of[1],v_it1,0.55),(v_p,v_of[1],v_it2,0.55);
     -- solicitar la designacion exige la Necesidad de contratacion finalizada y los dos memorandos de la comision, legalizados
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'solicitar_designacion_comision',u_ca),'Faltan documentos requeridos');
-    FOR i IN 1..3 LOOP
-        v_tmp := pg_temp.cargar_documento(v_p, CASE i WHEN 1 THEN 'NECESIDAD_CONTRATACION_FINALIZADA' WHEN 2 THEN 'MEMORANDO_SOLICITUD_DESIGNACION_COMISION' ELSE 'MEMORANDO_DESIGNACION_COMISION' END, u_ca);
+    FOR i IN 1..4 LOOP
+        v_tmp := pg_temp.cargar_documento(v_p, CASE i WHEN 1 THEN 'NECESIDAD_CONTRATACION_FINALIZADA' WHEN 2 THEN 'MEMORANDO_SOLICITUD_DESIGNACION_COMISION' WHEN 3 THEN 'MEMORANDO_DESIGNACION_COMISION' ELSE 'ACTA_RECEPCION_PROFORMAS' END, u_ca);
         PERFORM aplicar_transicion_documento(v_tmp,'registrar_sin_revision',u_ca);
         IF i = 1 THEN
             PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'solicitar_designacion_comision',u_ca),'Faltan documentos requeridos');
@@ -357,14 +357,22 @@ BEGIN
     PERFORM aplicar_transicion_oferta(v_of[3],'marcar_seleccionable',u_ct);
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_oferta(%s,%L,%s)',v_of[3],'seleccionar',u_ca),'no tiene el permiso');
     PERFORM aplicar_transicion_oferta(v_of[3],'seleccionar',u_ct);
-    -- La Comision Tecnica remite su informe: solo ella, y con los cuatro documentos legalizados
+    -- Una sola ganadora por proceso y queda fija
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_oferta(%s,%L,%s)',v_of[1],'seleccionar_ganadora',u_ct),'ya tiene una oferta seleccionada');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_oferta(%s,%L,%s)',v_of[1],'no_seleccionada',u_ca),'no tiene el permiso');
+    PERFORM aplicar_transicion_oferta(v_of[1],'no_seleccionada',u_ct);
+    PERFORM pg_temp.verifica((SELECT e.codigo FROM ofertas o JOIN estados_oferta e ON e.id=o.estado_oferta_id WHERE o.id=v_of[1])='NO_SELECCIONABLE',
+        'las ofertas no ganadoras pasan a No seleccionable');
+    PERFORM pg_temp.falla(format('UPDATE ofertas SET proveedor_id=%s WHERE id=%s',v_prov[1],v_of[3]),'no se puede modificar');
+    PERFORM pg_temp.falla(format('UPDATE ofertas SET deleted_at=now() WHERE id=%s',v_of[3]),'no se puede eliminar');
+    -- La Comision Tecnica remite su informe: solo ella, y con los tres documentos legalizados
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_informe_seleccion',u_ca),'no tiene el permiso');
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_informe_seleccion',u_ct),'Faltan documentos requeridos');
-    FOR i IN 1..4 LOOP
+    FOR i IN 1..3 LOOP
         v_tmp := pg_temp.cargar_documento(v_p, CASE i WHEN 1 THEN 'MEMORANDO_REMISION_INFORME' WHEN 2 THEN 'INFORME_SELECCION_PROVEEDOR'
-                 WHEN 3 THEN 'ACTA_RECEPCION_OFERTAS' ELSE 'VALIDACION_FIRMAS_INFORME' END, u_ct);
+                 ELSE 'VALIDACION_FIRMAS_INFORME' END, u_ct);
         PERFORM aplicar_transicion_documento(v_tmp,'registrar_sin_revision',u_ct);
-        IF i < 4 THEN
+        IF i < 3 THEN
             PERFORM aplicar_transicion_documento(v_tmp,'registrar_legalizado',u_ct);
             PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_informe_seleccion',u_ct),'Faltan documentos requeridos');
         END IF;
@@ -374,11 +382,11 @@ BEGIN
     PERFORM aplicar_transicion_proceso(v_p,'remitir_informe_seleccion',u_ct);
     PERFORM pg_temp.verifica((SELECT ep.codigo FROM procesos p JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='PARA_CERTIFICACIONES',
         'el informe de seleccion pasa el proceso a la unidad (Para certificaciones)');
-    -- La unidad registra las cuatro certificaciones (PDF legalizados); sin alguna, no avanza
+    -- La unidad registra Stock de bodega y las cuatro certificaciones (PDF legalizados); sin alguno, no avanza
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_certificaciones',u_ca),'no tiene el permiso');
-    FOR i IN 1..4 LOOP
-        v_tmp := pg_temp.cargar_documento(v_p, CASE i WHEN 1 THEN 'CERTIFICACION_POA' WHEN 2 THEN 'PAC'
-                 WHEN 3 THEN 'CERTIFICACION_PRESUPUESTARIA' ELSE 'AUTORIZACION_GASTO' END, u_ur);
+    FOR i IN 1..5 LOOP
+        v_tmp := pg_temp.cargar_documento(v_p, CASE i WHEN 1 THEN 'STOCK_BODEGA' WHEN 2 THEN 'CERTIFICACION_POA' WHEN 3 THEN 'PAC'
+                 WHEN 4 THEN 'CERTIFICACION_PRESUPUESTARIA' ELSE 'AUTORIZACION_GASTO' END, u_ur);
         PERFORM aplicar_transicion_documento(v_tmp,'registrar_sin_revision',u_ur);
         PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_certificaciones',u_ur),'Faltan documentos requeridos');
         INSERT INTO legalizaciones (documento_version_id,user_id,archivo_id)
@@ -390,8 +398,28 @@ BEGIN
         'con las cuatro certificaciones legalizadas el proceso queda Aprobado');
 
     -- 8. Orden de compra, entregas y cierre
-    PERFORM aplicar_transicion_proceso(v_p,'generar_expediente',u_cj);
+    -- Agregar documentos (analista): sin Check List, Memorando de respuesta y Publicacion de la necesidad legalizados no avanza
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'agregar_documentos',u_ur),'no tiene el permiso');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'agregar_documentos',u_ca),'Faltan documentos requeridos');
+    FOR i IN 1..3 LOOP
+        v_tmp := pg_temp.cargar_documento(v_p, CASE i WHEN 1 THEN 'CHECKLIST' WHEN 2 THEN 'MEMORANDO_RESPUESTA_PUBLICACION'
+                 ELSE 'PUBLICACION_NECESIDAD' END, u_ca);
+        PERFORM aplicar_transicion_documento(v_tmp,'registrar_sin_revision',u_ca);
+        IF i < 3 THEN
+            PERFORM aplicar_transicion_documento(v_tmp,'registrar_legalizado',u_ca);
+            PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'agregar_documentos',u_ca),'Faltan documentos requeridos');
+        END IF;
+    END LOOP;
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'agregar_documentos',u_ca),'Faltan documentos requeridos');
+    PERFORM aplicar_transicion_documento(v_tmp,'registrar_legalizado',u_ca);
+    PERFORM aplicar_transicion_proceso(v_p,'agregar_documentos',u_ca);
+    PERFORM pg_temp.verifica((SELECT em.codigo||'/'||ep.codigo FROM procesos p JOIN estados_macro em ON em.id=p.estado_macro_id
+        JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='PRECONTRACTUAL/GENERACION_EXPEDIENTE',
+        'agregar documentos deja el proceso en Generacion del Expediente, aun en la fase Precontractual');
     PERFORM aplicar_transicion_proceso(v_p,'generar_orden_compra',u_ca);
+    PERFORM pg_temp.verifica((SELECT em.codigo||'/'||ep.codigo FROM procesos p JOIN estados_macro em ON em.id=p.estado_macro_id
+        JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='CONTRACTUAL/GENERACION_ORDEN_COMPRA',
+        'generar orden de compra pasa a la fase Contractual (Legalizacion Orden de Compra)');
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'iniciar_administracion',u_ca),'No existe una orden de compra');
     INSERT INTO ordenes_compra (proceso_id,oferta_id,proveedor_id,fecha_orden,administrador_nombre,administrador_user_id)
         VALUES (v_p,v_of[3],v_prov[3],now(),'Admin Contrato',u_ac) RETURNING id INTO v_oc;

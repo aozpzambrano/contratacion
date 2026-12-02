@@ -841,6 +841,28 @@ END $$;
 CREATE TRIGGER ofertas_hist_crear AFTER INSERT ON ofertas
     FOR EACH ROW EXECUTE FUNCTION fn_hist_crear_oferta();
 
+-- Una sola oferta ganadora por proceso (estado favorable) y la ganadora queda fija: no se anula ni se cambia
+CREATE FUNCTION fn_oferta_ganadora_unica() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_nuevo text; v_viejo text;
+BEGIN
+    SELECT resultado INTO v_nuevo FROM estados_oferta WHERE id = NEW.estado_oferta_id;
+    SELECT resultado INTO v_viejo FROM estados_oferta WHERE id = OLD.estado_oferta_id;
+    IF v_viejo = 'favorable' AND NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL THEN
+        RAISE EXCEPTION 'La oferta seleccionada no se puede eliminar';
+    END IF;
+    IF v_viejo = 'favorable' AND (NEW.proveedor_id <> OLD.proveedor_id OR NEW.publicacion_id <> OLD.publicacion_id) THEN
+        RAISE EXCEPTION 'La oferta seleccionada no se puede modificar';
+    END IF;
+    IF v_nuevo = 'favorable' AND EXISTS (
+        SELECT 1 FROM ofertas o JOIN estados_oferta e ON e.id = o.estado_oferta_id
+         WHERE o.proceso_id = NEW.proceso_id AND o.id <> NEW.id AND o.deleted_at IS NULL AND e.resultado = 'favorable') THEN
+        RAISE EXCEPTION 'El proceso ya tiene una oferta seleccionada';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER ofertas_ganadora_unica BEFORE UPDATE ON ofertas
+    FOR EACH ROW EXECUTE FUNCTION fn_oferta_ganadora_unica();
+
 -- Ciclo vigente del proceso para publicaciones y devoluciones + limite de publicaciones
 -- Tope de publicaciones: si la unidad requirente registro una solicitud de publicacion vigente (remitida) en este
 -- ciclo, no se pueden registrar mas publicaciones que las que pidio (1 a 5, cada una con sus horas).
@@ -1441,7 +1463,7 @@ SELECT DISTINCT r.id, p.id
   FROM (VALUES
     ('ADMIN','usuarios.%'),('ADMIN','roles.%'),('ADMIN','permisos.ver'),('ADMIN','catalogos.%'),
     ('ADMIN','flujos.%'),('ADMIN','parametros.%'),('ADMIN','auditoria.ver'),('ADMIN','reportes.%'),
-    ('ADMIN','%.ver'),
+    ('ADMIN','%.ver'),('ADMIN','proveedores.%'),
     ('UNIDAD_REQUIRENTE','procesos.ver'),('UNIDAD_REQUIRENTE','procesos.crear'),
     ('UNIDAD_REQUIRENTE','procesos.editar'),('UNIDAD_REQUIRENTE','procesos.enviar_a_revision'),
     ('UNIDAD_REQUIRENTE','documentos.ver'),('UNIDAD_REQUIRENTE','documentos.subir'),
@@ -1452,7 +1474,7 @@ SELECT DISTINCT r.id, p.id
     ('COMPRAS_JEFE','%.ver'),('COMPRAS_JEFE','procesos.asignar_responsables'),
     ('COMPRAS_JEFE','procesos.autorizar_transicion'),('COMPRAS_JEFE','procesos.devolver_legalizacion'),('COMPRAS_JEFE','documentos.devolver_legalizacion'),('COMPRAS_JEFE','documentos.descargar'),
     ('COMPRAS_JEFE','documentos.asignar_revisor'),
-    ('COMPRAS_JEFE','reportes.%'),
+    ('COMPRAS_JEFE','reportes.%'),('COMPRAS_JEFE','proveedores.crear'),('COMPRAS_JEFE','proveedores.editar'),
     ('COMPRAS_ANALISTA','%.ver'),
     ('COMPRAS_ANALISTA','documentos.registrar_legalizado'),('COMPRAS_ANALISTA','procesos.autorizar_transicion'),('COMPRAS_ANALISTA','procesos.devolver_legalizacion'),('COMPRAS_ANALISTA','documentos.devolver_legalizacion'),('COMPRAS_ANALISTA','procesos.devolver'),('COMPRAS_ANALISTA','procesos.asignar_codigo'),
     ('COMPRAS_ANALISTA','procesos.reabrir'),('COMPRAS_ANALISTA','procesos.cerrar'),
@@ -1460,10 +1482,9 @@ SELECT DISTINCT r.id, p.id
     ('COMPRAS_ANALISTA','documentos.revisar'),('COMPRAS_ANALISTA','documentos.aprobar'),
     ('COMPRAS_ANALISTA','documentos.solicitar_correccion'),('COMPRAS_ANALISTA','expedientes.generar_publicacion'),('COMPRAS_JEFE','expedientes.generar_publicacion'),('COMPRAS_ANALISTA','expedientes.descargar'),
     ('COMPRAS_ANALISTA','publicaciones.registrar'),('COMPRAS_ANALISTA','publicaciones.editar'),
-    ('COMPRAS_ANALISTA','proveedores.crear'),('COMPRAS_ANALISTA','proveedores.editar'),
     ('COMPRAS_ANALISTA','ofertas.registrar'),('COMPRAS_ANALISTA','ofertas.editar'),
     ('COMPRAS_ANALISTA','designaciones.registrar'),('COMPRAS_ANALISTA','devoluciones.registrar'),
-    ('COMPRAS_ANALISTA','ordenes_compra.registrar'),('COMPRAS_ANALISTA','reportes.%'),
+    ('COMPRAS_ANALISTA','ordenes_compra.registrar'),('COMPRAS_JEFE','ordenes_compra.registrar'),('COMPRAS_ANALISTA','reportes.%'),
     ('COMISION_TECNICA','procesos.ver'),('COMISION_TECNICA','documentos.ver'),
     ('COMISION_TECNICA','documentos.subir'),('COMISION_TECNICA','documentos.descargar'),
     ('COMISION_TECNICA','documentos.revisar'),('COMISION_TECNICA','ofertas.ver'),
@@ -1509,8 +1530,8 @@ INSERT INTO estados_proceso (codigo, nombre, orden, es_inicial, es_final) VALUES
  ('EN_COMISION','En comision tecnica',10,false,false),
  ('PARA_CERTIFICACIONES','Para certificaciones',11,false,false),
  ('APROBADO','Aprobado',12,false,false),
- ('GENERACION_EXPEDIENTE','Generacion de Expediente',13,false,false),
- ('GENERACION_ORDEN_COMPRA','Generacion de Orden de Compra',14,false,false),
+ ('GENERACION_EXPEDIENTE','Generacion del Expediente',13,false,false),
+ ('GENERACION_ORDEN_COMPRA','Legalizacion Orden de Compra',14,false,false),
  ('ADMINISTRACION_CONTRATO','Administracion de Contrato',15,false,false),
  ('CIERRE','Cierre',16,false,true),
  ('PARA_REAPERTURA','Para reapertura',17,false,false),
@@ -1646,19 +1667,28 @@ SELECT m.codigo, m.nombre, f.id, e.id, rg.id, rr.id, m.rev, m.apr, m.leg
     ('DISTRIBUTIVO','Distributivo','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','UNIDAD_REQUIRENTE',NULL,false,false,false),
     ('ESTUDIO_MERCADO','Estudio de mercado','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','UNIDAD_REQUIRENTE',NULL,false,false,false),
     ('CERTIFICACION_POA','Certificacion POA','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','UNIDAD_REQUIRENTE',NULL,false,false,false),
+    ('STOCK_BODEGA','Stock de bodega','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','UNIDAD_REQUIRENTE',NULL,false,false,false),
+    ('PERSONAL_DESIGNACION','Personal para designacion','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','UNIDAD_REQUIRENTE',NULL,false,false,false),
     ('INFORME_DEVOLUCION_SIN_OFERTAS','Informe de devolucion por falta de ofertas','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','COMPRAS_ANALISTA',NULL,false,false,false),
     ('NECESIDAD_CONTRATACION_FINALIZADA','Necesidad de contratacion finalizada','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','COMPRAS_ANALISTA',NULL,false,false,false),
     ('MEMORANDO_SOLICITUD_DESIGNACION_COMISION','Memorando de solicitud de la designacion de la comision','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','COMPRAS_ANALISTA',NULL,false,false,false),
     ('MEMORANDO_DESIGNACION_COMISION','Memorando de designacion de la comision','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','COMPRAS_ANALISTA',NULL,false,false,false),
+    ('ACTA_RECEPCION_PROFORMAS','Acta de constancia de recepcion de proformas','PREPARATORIA','DOCUMENTACION_COMPLEMENTARIA','COMPRAS_ANALISTA',NULL,false,false,false),
     ('MEMORANDO_SOLICITUD_DESIGNACION','Memorando de solicitud de designacion','PRECONTRACTUAL','DESIGNACION','COMPRAS_ANALISTA',NULL,false,false,false),
     ('MEMORANDO_DESIGNACION','Memorando de designacion','PRECONTRACTUAL','DESIGNACION',NULL,NULL,false,false,false),
     ('PROFORMA','Proforma / oferta del proveedor','PRECONTRACTUAL','RECEPCION_OFERTAS',NULL,'COMPRAS_ANALISTA',false,false,false),
     ('INFORME_SELECCION_PROVEEDOR','Informe de recomendacion de seleccion de proveedor','PRECONTRACTUAL','EVALUACION','COMISION_TECNICA',NULL,false,false,false),
     ('INFORME_RECOMENDACION_DEVOLUCION','Informe de recomendacion de devolucion de expediente','PRECONTRACTUAL','EVALUACION','COMISION_TECNICA',NULL,false,false,false),
     ('MEMORANDO_REMISION_INFORME','Memorando de remision de informe','PRECONTRACTUAL','EVALUACION','COMISION_TECNICA',NULL,false,false,false),
-    ('ACTA_RECEPCION_OFERTAS','Acta de constancia de recepcion de ofertas','PRECONTRACTUAL','EVALUACION','COMISION_TECNICA',NULL,false,false,false),
     ('VALIDACION_FIRMAS_INFORME','Validacion de firmas del informe','PRECONTRACTUAL','EVALUACION','COMISION_TECNICA',NULL,false,false,false),
     ('MEMORANDO_DEVOLUCION','Memorando de devolucion de expediente','PRECONTRACTUAL','RECEPCION_OFERTAS','COMPRAS_ANALISTA',NULL,false,false,false),
+    -- Los carga el analista con "Agregar documentos" (Check List legalizado y documentos de la publicacion y del informe)
+    ('HOJA_RUTA_SOLICITUD_PUBLICACION','Hoja de ruta del memorando de solicitud de publicacion','PRECONTRACTUAL','RECEPCION_OFERTAS','COMPRAS_ANALISTA',NULL,false,false,false),
+    ('MEMORANDO_RESPUESTA_PUBLICACION','Memorando de respuesta de la solicitud de publicacion','PRECONTRACTUAL','RECEPCION_OFERTAS','COMPRAS_ANALISTA',NULL,false,false,false),
+    ('PUBLICACION_NECESIDAD','Publicacion de la necesidad de contratacion','PRECONTRACTUAL','RECEPCION_OFERTAS','COMPRAS_ANALISTA',NULL,false,false,false),
+    ('NOTIFICACION_CORREO','Notificacion por correo','PRECONTRACTUAL','RECEPCION_OFERTAS','COMPRAS_ANALISTA',NULL,false,false,false),
+    ('HOJA_RUTA_INFORME_SELECCION','Hoja de ruta del memorando de informe de seleccion','PRECONTRACTUAL','EVALUACION','COMPRAS_ANALISTA',NULL,false,false,false),
+    ('CHECKLIST','Check List del proceso','PRECONTRACTUAL','EVALUACION','COMPRAS_ANALISTA',NULL,false,false,false),
     ('ORDEN_COMPRA','Orden de compra','PRECONTRACTUAL','ORDEN_COMPRA','COMPRAS_ANALISTA',NULL,false,false,false),
     ('ACTA_ENTREGA_RECEPCION','Acta entrega - recepcion','CONTRACTUAL','CIERRE','ADMIN_CONTRATO',NULL,false,false,false),
     ('SOLICITUD_PAGO','Documentos de solicitud de pago','CONTRACTUAL','CIERRE','ADMIN_CONTRATO',NULL,false,false,false),
@@ -1672,11 +1702,11 @@ SELECT m.codigo, m.nombre, f.id, e.id, rg.id, rr.id, m.rev, m.apr, m.leg
 
 -- El memorando de solicitud de publicacion es solo PDF y hay uno por cada solicitud (ronda de publicacion).
 UPDATE tipos_documento SET extensiones_permitidas = 'pdf'
- WHERE codigo IN ('MEMORANDO_SOLICITUD_PUBLICACION','FICHAS_TECNICAS','CERTIFICADO_NO_CATALOGADO','VALIDACION_FIRMAS_ELECTRONICAS','AUTORIZACION_REQUERIMIENTO','ESTUDIO_MERCADO','CERTIFICACION_POA','MEMORANDO_DEVOLUCION','INFORME_DEVOLUCION_SIN_OFERTAS','NECESIDAD_CONTRATACION_FINALIZADA','MEMORANDO_SOLICITUD_DESIGNACION_COMISION','MEMORANDO_DESIGNACION_COMISION','MEMORANDO_REMISION_INFORME','INFORME_RECOMENDACION_DEVOLUCION','INFORME_SELECCION_PROVEEDOR','ACTA_RECEPCION_OFERTAS','VALIDACION_FIRMAS_INFORME','PAC','CERTIFICACION_PRESUPUESTARIA','AUTORIZACION_GASTO');
+ WHERE codigo IN ('MEMORANDO_SOLICITUD_PUBLICACION','FICHAS_TECNICAS','CERTIFICADO_NO_CATALOGADO','VALIDACION_FIRMAS_ELECTRONICAS','AUTORIZACION_REQUERIMIENTO','ESTUDIO_MERCADO','CERTIFICACION_POA','MEMORANDO_DEVOLUCION','INFORME_DEVOLUCION_SIN_OFERTAS','NECESIDAD_CONTRATACION_FINALIZADA','MEMORANDO_SOLICITUD_DESIGNACION_COMISION','MEMORANDO_DESIGNACION_COMISION','MEMORANDO_REMISION_INFORME','INFORME_RECOMENDACION_DEVOLUCION','INFORME_SELECCION_PROVEEDOR','ACTA_RECEPCION_PROFORMAS','VALIDACION_FIRMAS_INFORME','PAC','CERTIFICACION_PRESUPUESTARIA','AUTORIZACION_GASTO','STOCK_BODEGA','HOJA_RUTA_SOLICITUD_PUBLICACION','MEMORANDO_RESPUESTA_PUBLICACION','PUBLICACION_NECESIDAD','NOTIFICACION_CORREO','HOJA_RUTA_INFORME_SELECCION','CHECKLIST');
 -- Tipos que admiten varios documentos por proceso
 UPDATE tipos_documento SET editable_tras_devolucion = true WHERE codigo IN ('DISTRIBUTIVO','FICHAS_TECNICAS','CERTIFICADO_NO_CATALOGADO','VALIDACION_FIRMAS_ELECTRONICAS','AUTORIZACION_REQUERIMIENTO');
 UPDATE tipos_documento SET permite_multiples = true
- WHERE codigo IN ('MEMORANDO_SOLICITUD_PUBLICACION','FICHAS_TECNICAS','CERTIFICADO_NO_CATALOGADO','VALIDACION_FIRMAS_ELECTRONICAS','AUTORIZACION_REQUERIMIENTO','DOCUMENTACION_COMPLEMENTARIA','PROFORMA','SOLICITUD_PAGO','OTROS','MEMORANDO_DEVOLUCION','INFORME_DEVOLUCION_SIN_OFERTAS','DISTRIBUTIVO','NECESIDAD_CONTRATACION_FINALIZADA','MEMORANDO_SOLICITUD_DESIGNACION_COMISION','MEMORANDO_DESIGNACION_COMISION','MEMORANDO_REMISION_INFORME','INFORME_RECOMENDACION_DEVOLUCION','INFORME_SELECCION_PROVEEDOR','ACTA_RECEPCION_OFERTAS','VALIDACION_FIRMAS_INFORME','CERTIFICACION_POA','PAC','CERTIFICACION_PRESUPUESTARIA','AUTORIZACION_GASTO');
+ WHERE codigo IN ('MEMORANDO_SOLICITUD_PUBLICACION','FICHAS_TECNICAS','CERTIFICADO_NO_CATALOGADO','VALIDACION_FIRMAS_ELECTRONICAS','AUTORIZACION_REQUERIMIENTO','DOCUMENTACION_COMPLEMENTARIA','PROFORMA','SOLICITUD_PAGO','OTROS','MEMORANDO_DEVOLUCION','INFORME_DEVOLUCION_SIN_OFERTAS','DISTRIBUTIVO','NECESIDAD_CONTRATACION_FINALIZADA','MEMORANDO_SOLICITUD_DESIGNACION_COMISION','MEMORANDO_DESIGNACION_COMISION','MEMORANDO_REMISION_INFORME','INFORME_RECOMENDACION_DEVOLUCION','INFORME_SELECCION_PROVEEDOR','ACTA_RECEPCION_PROFORMAS','VALIDACION_FIRMAS_INFORME','CERTIFICACION_POA','PAC','CERTIFICACION_PRESUPUESTARIA','AUTORIZACION_GASTO','STOCK_BODEGA','PERSONAL_DESIGNACION','HOJA_RUTA_SOLICITUD_PUBLICACION','MEMORANDO_RESPUESTA_PUBLICACION','PUBLICACION_NECESIDAD','NOTIFICACION_CORREO','HOJA_RUTA_INFORME_SELECCION');
 
 -- Transiciones de proceso
 INSERT INTO transiciones_proceso
@@ -1714,9 +1744,11 @@ SELECT eo.id, ed.id, m.codigo, m.nombre, em.id, p.id, m.coment, m.reglas::jsonb
     ('EN_COMISION','PARA_CERTIFICACIONES','remitir_informe_seleccion','Remitir informe de seleccion de proveedor',NULL,'procesos.remitir_informe',false,'{}'),
     -- La unidad registra Certificacion POA, Certificacion PAC, Certificacion presupuestaria y Autorizacion de gasto (PDF legalizados)
     ('PARA_CERTIFICACIONES','APROBADO','remitir_certificaciones','Remitir certificaciones',NULL,'procesos.remitir_legalizados',false,'{}'),
-    ('APROBADO','GENERACION_EXPEDIENTE','generar_expediente','Generar expediente',NULL,'procesos.autorizar_transicion',false,'{}'),
-    ('GENERACION_EXPEDIENTE','GENERACION_ORDEN_COMPRA','generar_orden_compra','Generar orden de compra',NULL,'ordenes_compra.registrar',false,'{}'),
-    ('GENERACION_ORDEN_COMPRA','ADMINISTRACION_CONTRATO','iniciar_administracion','Iniciar administracion contractual','CONTRACTUAL','ordenes_compra.registrar',false,'{"requiere_orden_compra": true}'),
+    -- El analista descarga el Check List, lo firma y lo carga legalizado junto con los demas documentos. El proceso sigue en la
+    -- fase Precontractual (Generacion del Expediente); pasa a Contractual solo con "Generar Orden de Compra" (analista o jefe de Compras)
+    ('APROBADO','GENERACION_EXPEDIENTE','agregar_documentos','Agregar documentos',NULL,'procesos.autorizar_transicion',false,'{}'),
+    ('GENERACION_EXPEDIENTE','GENERACION_ORDEN_COMPRA','generar_orden_compra','Generar Orden de Compra','CONTRACTUAL','ordenes_compra.registrar',false,'{}'),
+    ('GENERACION_ORDEN_COMPRA','ADMINISTRACION_CONTRATO','iniciar_administracion','Iniciar administracion contractual',NULL,'ordenes_compra.registrar',false,'{"requiere_orden_compra": true}'),
     ('ADMINISTRACION_CONTRATO','CIERRE','cerrar','Cerrar','FINALIZADO','procesos.cerrar',false,'{}'),
     ('PARA_REAPERTURA','PARA_REPUBLICAR','reabrir','Reabrir proceso','PREPARATORIA','procesos.reabrir',true,'{"devolucion_permite_reapertura": true, "incrementa_ciclo": true}'),
     -- Con "Para reapertura" el proceso esta en la unidad requirente: ella reabre (nuevo ciclo, mismo flujo que el ciclo 1) o cierra.
@@ -1757,15 +1789,23 @@ SELECT t.id, td.id, (SELECT id FROM estados_documento WHERE codigo = 'LEGALIZADO
   FROM transiciones_proceso t
   CROSS JOIN tipos_documento td
  WHERE (t.codigo = 'solicitar_designacion_comision' AND td.codigo IN ('NECESIDAD_CONTRATACION_FINALIZADA','MEMORANDO_SOLICITUD_DESIGNACION_COMISION'))
-    OR (t.codigo = 'remitir_ofertas' AND td.codigo IN ('NECESIDAD_CONTRATACION_FINALIZADA','MEMORANDO_SOLICITUD_DESIGNACION_COMISION','MEMORANDO_DESIGNACION_COMISION'));
+    OR (t.codigo = 'remitir_ofertas' AND td.codigo IN ('NECESIDAD_CONTRATACION_FINALIZADA','MEMORANDO_SOLICITUD_DESIGNACION_COMISION','MEMORANDO_DESIGNACION_COMISION','ACTA_RECEPCION_PROFORMAS'));
 
--- Certificaciones de la unidad tras el informe de seleccion (PDF legalizados)
+-- Stock de bodega y certificaciones de la unidad tras el informe de seleccion (PDF legalizados)
 INSERT INTO transicion_proceso_requisitos (transicion_id, tipo_documento_id, estado_documento_minimo_id)
 SELECT t.id, td.id, (SELECT id FROM estados_documento WHERE codigo = 'LEGALIZADO')
   FROM transiciones_proceso t
   CROSS JOIN tipos_documento td
  WHERE t.codigo = 'remitir_certificaciones'
-   AND td.codigo IN ('CERTIFICACION_POA','PAC','CERTIFICACION_PRESUPUESTARIA','AUTORIZACION_GASTO');
+   AND td.codigo IN ('STOCK_BODEGA','CERTIFICACION_POA','PAC','CERTIFICACION_PRESUPUESTARIA','AUTORIZACION_GASTO');
+
+-- Agregar documentos: Check List legalizado, Memorando de respuesta y Publicacion de la necesidad (los demas son opcionales)
+INSERT INTO transicion_proceso_requisitos (transicion_id, tipo_documento_id, estado_documento_minimo_id)
+SELECT t.id, td.id, (SELECT id FROM estados_documento WHERE codigo = 'LEGALIZADO')
+  FROM transiciones_proceso t
+  CROSS JOIN tipos_documento td
+ WHERE t.codigo = 'agregar_documentos'
+   AND td.codigo IN ('CHECKLIST','MEMORANDO_RESPUESTA_PUBLICACION','PUBLICACION_NECESIDAD');
 
 -- Informes de la Comision Tecnica (PDF legalizados, uno por documento)
 INSERT INTO transicion_proceso_requisitos (transicion_id, tipo_documento_id, estado_documento_minimo_id)
@@ -1773,7 +1813,7 @@ SELECT t.id, td.id, (SELECT id FROM estados_documento WHERE codigo = 'LEGALIZADO
   FROM transiciones_proceso t
   CROSS JOIN tipos_documento td
  WHERE (t.codigo = 'remitir_informe_devolucion' AND td.codigo IN ('MEMORANDO_REMISION_INFORME','INFORME_RECOMENDACION_DEVOLUCION','VALIDACION_FIRMAS_INFORME'))
-    OR (t.codigo = 'remitir_informe_seleccion' AND td.codigo IN ('MEMORANDO_REMISION_INFORME','INFORME_SELECCION_PROVEEDOR','ACTA_RECEPCION_OFERTAS','VALIDACION_FIRMAS_INFORME'));
+    OR (t.codigo = 'remitir_informe_seleccion' AND td.codigo IN ('MEMORANDO_REMISION_INFORME','INFORME_SELECCION_PROVEEDOR','VALIDACION_FIRMAS_INFORME'));
 
 -- Devolucion del expediente sin ofertas: memorando e informe de devolucion, ya legalizados
 INSERT INTO transicion_proceso_requisitos (transicion_id, tipo_documento_id, estado_documento_minimo_id)
@@ -1826,7 +1866,10 @@ SELECT eo.id, ed.id, m.codigo, m.nombre, p.id, m.coment
     ('EN_EVALUACION','SELECCIONABLE','marcar_seleccionable','Marcar seleccionable','ofertas.evaluar',false),
     ('EN_EVALUACION','NO_SELECCIONABLE','descartar','Descartar oferta','ofertas.evaluar',true),
     ('SELECCIONABLE','SELECCIONADA','seleccionar','Seleccionar oferta','ofertas.seleccionar',false),
-    ('SELECCIONADA','ADJUDICADA','adjudicar','Adjudicar oferta','ofertas.seleccionar',false)
+    ('SELECCIONADA','ADJUDICADA','adjudicar','Adjudicar oferta','ofertas.seleccionar',false),
+    -- Informe de seleccion de la Comision Tecnica: la oferta ganadora pasa a SELECCIONADA y las demas a NO_SELECCIONABLE
+    ('RECIBIDA','SELECCIONADA','seleccionar_ganadora','Declarar oferta seleccionada','ofertas.seleccionar',false),
+    ('RECIBIDA','NO_SELECCIONABLE','no_seleccionada','Oferta no seleccionada','ofertas.seleccionar',false)
   ) AS m(origen, destino, codigo, nombre, permiso, coment)
   LEFT JOIN estados_oferta eo ON eo.codigo = m.origen
   JOIN estados_oferta ed      ON ed.codigo = m.destino

@@ -329,6 +329,50 @@ class PublicacionTest extends TestCase
         $this->assertEqualsCanonicalizing(['pdf', 'docx', 'xlsx'], $docs->map(fn ($d) => $d->versionActual->archivo->extension)->all());
     }
 
+    public function test_personal_para_designacion_es_obligatorio_para_remitir(): void
+    {
+        $legalizados = [];
+        foreach (app(ServicioDocumento::class)->documentosPorLegalizar($this->proceso) as $d) {
+            $legalizados[$d->id] = $this->pdfTemporal('l'.$d->id.'.pdf');
+        }
+        $adicionales = [];
+        foreach (app(\App\Services\ServicioLegalizacion::class)->tiposAdicionalesPendientes($this->proceso) as $t) {
+            $adicionales[$t->id] = [$this->pdfTemporal($t->codigo.'.pdf')];
+        }
+        try {
+            app(\App\Services\ServicioLegalizacion::class)->remitir(
+                $this->proceso->fresh(), $this->unidad, $legalizados, $this->pdfTemporal('m.pdf'), 'AIL-9', [24], $adicionales
+            );
+            $this->fail('Debio exigir Personal para designacion');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Personal para designación', $e->getMessage());
+        }
+        $this->assertSame('PARA_LEGALIZAR', $this->proceso->fresh()->estadoProceso->codigo);
+    }
+
+    public function test_personal_para_designacion_se_guarda_como_un_solo_archivo_pdf_word_o_excel(): void
+    {
+        $this->remitirLegalizados($this->proceso, $this->unidad, [24], 'AIL-GER-2026-001-M', [], $this->pdfTemporal('personal.xlsx', 'excel'));
+
+        $docs = Documento::where('proceso_id', $this->proceso->id)
+            ->whereHas('tipoDocumento', fn ($q) => $q->where('codigo', 'PERSONAL_DESIGNACION'))->with('versionActual.archivo')->get();
+        $this->assertCount(1, $docs);
+        $this->assertSame('xlsx', $docs->first()->versionActual->archivo->extension);
+    }
+
+    public function test_personal_para_designacion_rechaza_otros_formatos_y_no_deja_nada(): void
+    {
+        $antes = Documento::where('proceso_id', $this->proceso->id)->count();
+        try {
+            $this->remitirLegalizados($this->proceso, $this->unidad, [24], 'AIL-GER-2026-001-M', [], $this->pdfTemporal('personal.zip', 'x'));
+            $this->fail('Debio rechazar el formato');
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('Tipo de archivo no permitido', $e->getMessage());
+        }
+        $this->assertSame($antes, Documento::where('proceso_id', $this->proceso->id)->count());
+        $this->assertSame('PARA_LEGALIZAR', $this->proceso->fresh()->estadoProceso->codigo);
+    }
+
     public function test_el_distributivo_rechaza_otros_formatos_y_no_deja_nada(): void
     {
         $antes = Documento::where('proceso_id', $this->proceso->id)->count();
@@ -364,7 +408,7 @@ class PublicacionTest extends TestCase
         $zip->close();
         @unlink($ruta);
 
-        $enCarpeta = fn (string $carpeta) => count(preg_grep('#^'.preg_quote($carpeta, '#').'/[^/]+$#u', $nombres));
+        $enCarpeta = fn (string $carpeta) => count(preg_grep('#^'.preg_quote('Fase Preparatoria/'.$carpeta, '#').'/[^/]+$#u', $nombres));
         $this->assertSame(1, $enCarpeta('01. Informe de Necesidad'));
         $this->assertSame(1, $enCarpeta('02. Especificaciones Técnicas'));
         $this->assertSame(2, $enCarpeta('03. Distributivo'));
@@ -373,15 +417,21 @@ class PublicacionTest extends TestCase
         $this->assertGreaterThanOrEqual(1, $enCarpeta('06. Validación de Firmas'));
         $this->assertGreaterThanOrEqual(1, $enCarpeta('07. Autorización del Requerimiento'));
 
-        // memorando y documentos fijos: sueltos, sin carpeta ni numeracion
-        $sueltos = array_values(array_filter($nombres, fn ($n) => ! str_contains($n, '/')));
-        $this->assertNotEmpty(preg_grep('/^memorando_de_solicitud_de_publicacion/i', $sueltos));
-        $this->assertNotEmpty(preg_grep('/reglamento_interno\.pdf$/i', $sueltos));
+        // memorando y documentos fijos: en la raiz de "Fase Preparatoria", sin carpeta ni numeracion
+        $sueltos = array_values(preg_grep('#^Fase Preparatoria/[^/]+$#u', $nombres));
+        $this->assertNotEmpty(preg_grep('#/memorando_de_solicitud_de_publicacion#i', $sueltos));
+        $this->assertNotEmpty(preg_grep('#/reglamento_interno\.pdf$#i', $sueltos));
         $this->assertCount(count($nombres), array_unique($nombres));
         foreach ($sueltos as $n) {
-            $this->assertDoesNotMatchRegularExpression('/^\d/', $n);
+            $this->assertDoesNotMatchRegularExpression('#^Fase Preparatoria/\d#', $n);
         }
-        $this->assertSame(count($nombres), count($sueltos) + count(array_filter($nombres, fn ($n) => str_contains($n, '/'))));
+        // lo demas de la fase esta dentro de una carpeta numerada (o en «Otros documentos»)
+        $deLaFase = preg_grep('#^Fase Preparatoria/#u', $nombres);
+        $this->assertSame(count($deLaFase), count($sueltos) + count(preg_grep('#^Fase Preparatoria/(\d\d\. [^/]+|Otros documentos)/[^/]+$#u', $nombres)));
+        // y lo que no es de la preparatoria (Personal para la designacion) va en la carpeta 09 de la fase Precontractual
+        foreach (array_diff($nombres, $deLaFase) as $n) {
+            $this->assertMatchesRegularExpression('#^Fase Precontractual/09\. Publicación para la recepción de ofertas/[^/]+$#u', $n);
+        }
     }
 
     public function test_el_distributivo_es_obligatorio_para_remitir(): void
@@ -404,7 +454,7 @@ class PublicacionTest extends TestCase
         }
         try {
             app(\App\Services\ServicioLegalizacion::class)->remitir(
-                $this->proceso->fresh(), $this->unidad, $legalizados, $this->pdfTemporal('m.pdf'), 'AIL-9', [24], $adicionales
+                $this->proceso->fresh(), $this->unidad, $legalizados, $this->pdfTemporal('m.pdf'), 'AIL-9', [24], $adicionales, [], $this->pdfTemporal('personal.pdf')
             );
             $this->fail('Debio exigir el Distributivo');
         } catch (DomainException $e) {
@@ -429,7 +479,7 @@ class PublicacionTest extends TestCase
             ->with('tipoDocumento')->get()->pluck('tipoDocumento.codigo')->unique()->values()->all();
         $this->assertSame([
             'INFORME_NECESIDAD', 'ESPECIFICACIONES_TECNICAS', 'DISTRIBUTIVO', 'FICHAS_TECNICAS', 'CERTIFICADO_NO_CATALOGADO',
-            'VALIDACION_FIRMAS_ELECTRONICAS', 'AUTORIZACION_REQUERIMIENTO', 'MEMORANDO_SOLICITUD_PUBLICACION',
+            'VALIDACION_FIRMAS_ELECTRONICAS', 'AUTORIZACION_REQUERIMIENTO', 'MEMORANDO_SOLICITUD_PUBLICACION', 'PERSONAL_DESIGNACION',
         ], $orden);
 
         // la tabla de la seccion Documentos sigue ese mismo orden
@@ -474,8 +524,8 @@ class PublicacionTest extends TestCase
         $zip->close();
         @unlink($ruta);
 
-        $this->assertCount(2, preg_grep('#^04\. Fichas/[^/]+$#u', $nombres), 'las dos fichas en su carpeta');
-        $this->assertCount(3, preg_grep('#^03\. Distributivo/[^/]+$#u', $nombres), 'los tres distributivos en su carpeta');
+        $this->assertCount(2, preg_grep('#^Fase Preparatoria/04\. Fichas/[^/]+$#u', $nombres), 'las dos fichas en su carpeta');
+        $this->assertCount(3, preg_grep('#^Fase Preparatoria/03\. Distributivo/[^/]+$#u', $nombres), 'los tres distributivos en su carpeta');
         $this->assertCount(count($nombres), array_unique($nombres));
         // nada de esos tipos queda suelto en la raiz
         $this->assertEmpty(preg_grep('#^(fichas|distributivo)[^/]*$#i', $nombres));
@@ -635,7 +685,7 @@ class PublicacionTest extends TestCase
 
         Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
             ->assertActionVisible('transicion_publicar')
-            ->assertSee('Documentos fijos')
+            ->assertSee('Documentos para publicar')
             // fecha limite igual o anterior: el formulario la rechaza
             ->callAction('transicion_publicar', [
                 'necesidad' => 'Necesidad X', 'enlace' => 'https://sitio.ec/p/1',
@@ -673,6 +723,6 @@ class PublicacionTest extends TestCase
         Livewire::test(DocumentosRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
             ->assertDontSee('Generar Expediente');
         Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
-            ->assertDontSee('Documentos fijos');
+            ->assertDontSee('Documentos para publicar');
     }
 }

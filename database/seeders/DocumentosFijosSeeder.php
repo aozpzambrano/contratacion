@@ -13,7 +13,7 @@ use Illuminate\Support\Str;
 /**
  * Carga los archivos iniciales de los documentos fijos (database/seeders/documentos_fijos/<CODIGO>.<ext>).
  * Solo completa los que aun no tienen archivo: no pisa lo que el administrador ya haya reemplazado.
- * Despues se reemplazan desde Administracion > Documentos fijos del proceso.
+ * Despues se reemplazan desde Administracion > Documentos para publicar.
  */
 class DocumentosFijosSeeder extends Seeder
 {
@@ -21,7 +21,7 @@ class DocumentosFijosSeeder extends Seeder
     {
         $usuario = User::query()->whereHas('roles', fn ($q) => $q->where('roles.codigo', 'ADMIN'))->orderBy('id')->first();
         if ($usuario === null) {
-            $this->command?->warn('Documentos fijos: no hay un administrador; ejecute primero UsuarioAdministradorSeeder.');
+            $this->command?->warn('Documentos para publicar: no hay un administrador; ejecute primero UsuarioAdministradorSeeder.');
 
             return;
         }
@@ -38,7 +38,7 @@ class DocumentosFijosSeeder extends Seeder
                 $temporal = 'temporal/'.Str::uuid().'.tmp';
                 $disco->put($temporal, file_get_contents($origen));
                 $servicio->reemplazar($fijo, $temporal, basename($origen), $usuario, 'Carga inicial');
-                $this->command?->info("Documento fijo cargado: {$fijo->nombre}");
+                $this->command?->info("Documento para publicar cargado: {$fijo->nombre}");
 
                 break;
             }
