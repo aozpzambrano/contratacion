@@ -2,9 +2,11 @@
 
 namespace App\Filament\Resources\Procesos\Schemas;
 
+use App\Services\ServicioEjecucion;
 use App\Services\ServicioInformeComision;
 use App\Services\ServicioOferta;
 use App\Services\ServicioRemisionOfertas;
+use App\Models\User;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Infolists\Components\ViewEntry;
@@ -20,6 +22,20 @@ class ProcesoInfolist
         $u = auth()->user();
 
         return $u !== null && $u->tieneRol('COMISION_TECNICA') && ! $u->tieneRol('COMPRAS_JEFE') && ! $u->tieneRol('COMPRAS_ANALISTA') && ! $u->tieneRol('ADMIN');
+    }
+
+    /**
+     * El Administrador de Contrato ve Proceso, Items, Solicitud de publicacion y Publicaciones (mas Documentos e Historial),
+     * pero no la seccion de ofertas ni el aviso de la oferta seleccionada. Su expediente (zip) si es completo.
+     */
+    public static function esAdministradorContrato(?User $usuario): bool
+    {
+        return $usuario !== null
+            && $usuario->tieneRol('ADMIN_CONTRATO')
+            && ! $usuario->tieneRol('ADMIN')
+            && ! $usuario->tieneRol('COMPRAS_JEFE')
+            && ! $usuario->tieneRol('COMPRAS_ANALISTA')
+            && ! $usuario->tieneRol('COMISION_TECNICA');
     }
 
     public static function configure(Schema $schema): Schema
@@ -48,6 +64,7 @@ class ProcesoInfolist
                 ->icon('heroicon-o-trophy')
                 ->iconColor('success')
                 ->visible(fn ($record) => ! ServicioOferta::esSoloUnidad(auth()->user())
+                    && ! self::esAdministradorContrato(auth()->user())
                     && app(ServicioInformeComision::class)->ofertaGanadora($record) !== null)
                 ->schema([
                     TextEntry::make('aviso_ganadora')
@@ -68,7 +85,12 @@ class ProcesoInfolist
                         TextEntry::make('estadoMacro.nombre')->label('Fase')->badge(),
                         TextEntry::make('estadoProceso.nombre')->label('Estado')->badge(),
                         TextEntry::make('tipoProceso.nombre')->label('Tipo'),
+                        TextEntry::make('ronda.nombre')->label('Ronda')->placeholder('-'),
                         TextEntry::make('ciclo')->label('Ciclo'),
+                        TextEntry::make('ordenCompra.numero')->label('N.º de la orden de compra')
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.fecha_orden')->label('Fecha de la orden de compra')->date('d/m/Y')
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
                         TextEntry::make('codigo_cpc')->label('Código CPC')->placeholder('-'),
                         TextEntry::make('creador.name')->label('Creado por'),
                         TextEntry::make('objeto_contratacion')->label('Objeto de contratación')->columnSpanFull(),
@@ -87,6 +109,27 @@ class ProcesoInfolist
                                 TextEntry::make('descripcion')->label('Descripción'),
                             ]),
                     ]),
+                ]),
+            // Entregas del contrato (las registra el Administrador de Contrato al iniciar la gestion)
+            Section::make('Entregas del contrato')
+                ->columnSpanFull()
+                ->icon('heroicon-o-truck')
+                ->visible(fn ($record) => $record->entregas()->exists() || $record->estadoProceso?->codigo === ServicioEjecucion::ESTADO)
+                ->schema([
+                    TextEntry::make('aviso_entregas')
+                        ->hiddenLabel()
+                        ->state('El Administrador de Contrato aún no registra las entregas del contrato.')
+                        ->visible(fn ($record) => ! $record->entregas()->exists()),
+                    RepeatableEntry::make('entregas')
+                        ->hiddenLabel()
+                        ->columns(4)
+                        ->visible(fn ($record) => $record->entregas()->exists())
+                        ->schema([
+                            TextEntry::make('numero_entrega')->label('Entrega'),
+                            TextEntry::make('porcentaje')->label('Porcentaje')->suffix(' %'),
+                            TextEntry::make('fecha_maxima')->label('Fecha máxima de entrega')->date('d/m/Y'),
+                            TextEntry::make('fecha_entrega')->label('Fecha real de entrega')->date('d/m/Y')->placeholder('Pendiente'),
+                        ]),
                 ]),
             Section::make('Solicitud de publicación')
                 ->columnSpanFull()
@@ -138,7 +181,8 @@ class ProcesoInfolist
                 ->columnSpanFull()
                 ->collapsible()
                 // aparece al registrar las ofertas de una publicacion, incluso si fueron 0
-                ->visible(fn ($record) => $record->ofertas()->exists() || $record->publicaciones()->whereNotNull('ofertas_registradas_en')->exists())
+                ->visible(fn ($record) => ! self::esAdministradorContrato(auth()->user())
+                    && ($record->ofertas()->exists() || $record->publicaciones()->whereNotNull('ofertas_registradas_en')->exists()))
                 ->schema([
                     // las ofertas se agrupan por numero de publicacion; una publicacion sin ofertas muestra "0 ofertas"
                     RepeatableEntry::make('ofertas_por_publicacion')

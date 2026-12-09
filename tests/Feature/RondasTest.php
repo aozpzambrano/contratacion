@@ -1,0 +1,425 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Resources\Procesos\Pages\CreateProceso;
+use App\Filament\Resources\Procesos\Pages\ViewProceso;
+use App\Filament\Resources\Rondas\Pages\CreateRonda;
+use App\Filament\Resources\Rondas\Pages\ViewRonda;
+use App\Filament\Resources\Rondas\RelationManagers\ProcesosRelationManager;
+use App\Models\Documento;
+use App\Models\Proceso;
+use App\Models\Ronda;
+use App\Models\TipoDocumento;
+use App\Models\TipoProceso;
+use App\Models\TransicionProceso;
+use App\Models\User;
+use App\Services\ServicioDocumento;
+use App\Services\ServicioLegalizacion;
+use App\Services\ServicioProceso;
+use App\Services\ServicioRonda;
+use DomainException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Livewire;
+use Tests\Feature\Concerns\CreaProcesos;
+use Tests\TestCase;
+
+/** Rondas (antes "grupos") y memorando de solicitud de publicacion compartido por los procesos de un tipo. */
+class RondasTest extends TestCase
+{
+    use CreaProcesos;
+    use RefreshDatabase;
+
+    private ServicioRonda $rondas;
+
+    private User $unidad;
+
+    private User $analista;
+
+    private User $jefe;
+
+    private Ronda $ronda;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake(ServicioDocumento::DISCO);
+        $this->rondas = app(ServicioRonda::class);
+        $this->unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+        $this->analista = User::factory()->conRoles('COMPRAS_ANALISTA')->create();
+        $this->jefe = User::factory()->conRoles('COMPRAS_JEFE')->create();
+        $this->ronda = Ronda::create(['nombre' => 'Ronda 1', 'anio' => 2026, 'descripcion' => 'Convenio de prueba', 'activa' => true]);
+    }
+
+    private function transicion(string $codigo): TransicionProceso
+    {
+        return TransicionProceso::where('codigo', $codigo)->firstOrFail();
+    }
+
+    /** Proceso de la unidad, validado por Compras y, con $remitir, ya remitido por la unidad sin memorando (LEGALIZADO). */
+    private function procesoListo(?Ronda $ronda = null, string $objeto = 'Medicamentos de prueba', bool $remitir = true): Proceso
+    {
+        $p = $this->proceso($this->unidad, $objeto);
+        if ($ronda !== null) {
+            $p->forceFill(['ronda_id' => $ronda->id])->save();
+        }
+        $this->asignar($p, $this->unidad, 'UNIDAD_REQUIRENTE', $this->unidad);
+        foreach (['INFORME_NECESIDAD', 'ESPECIFICACIONES_TECNICAS'] as $tipo) {
+            [$ruta] = $this->pdfTemporal($tipo.'.pdf', "%PDF-1.4\n{$tipo}");
+            app(ServicioDocumento::class)->crearDocumento($p, TipoDocumento::where('codigo', $tipo)->firstOrFail(), null, $ruta, $tipo.'.pdf', null, $this->unidad);
+        }
+        $procesos = app(ServicioProceso::class);
+        $procesos->aplicarTransicion($p->fresh(), $this->transicion('enviar_a_revision'), $this->unidad);
+        $procesos->asignarAnalista($p->fresh(), $this->analista, $this->jefe);
+        $procesos->aplicarTransicion($p->fresh(), $this->transicion('validar_documentacion'), $this->analista);
+
+        if ($remitir) {
+            $this->remitirLegalizados($p->fresh(), $this->unidad, [], "", [], [], true);
+        }
+
+        return $p->fresh();
+    }
+
+    private function registrar(array $ids, ?User $usuario = null, array $horas = [24, 48], string $numero = 'AIL-RONDA-001-M', ?int $tipo = null): \App\Models\SolicitudPublicacionRonda
+    {
+        return $this->rondas->registrarSolicitud($this->ronda, $tipo ?? TipoProceso::value('id'), $usuario ?? $this->jefe, $ids, $this->pdfTemporal('memorando.pdf'), $numero, $horas);
+    }
+
+    public function test_elegibles_solo_para_legalizar_de_la_ronda_y_visibles(): void
+    {
+        $listo = $this->procesoListo($this->ronda);
+        $this->procesoListo(null); // sin ronda
+        $enInicio = $this->proceso($this->unidad);
+        $enInicio->forceFill(['ronda_id' => $this->ronda->id])->save(); // en INICIO, no validado
+
+        $ids = $this->rondas->elegibles($this->ronda, $this->unidad)->pluck('id')->all();
+        $this->assertSame([$listo->id], $ids);
+
+        $otraUnidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+        $this->assertTrue($this->rondas->elegibles($this->ronda, $otraUnidad)->isEmpty());
+    }
+
+    public function test_registrar_solicitud_guarda_filas_archivo_y_auditoria(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $b = $this->procesoListo($this->ronda);
+
+        $solicitud = $this->registrar([$a->id, $b->id]);
+
+        $this->assertSame('AIL-RONDA-001-M', $solicitud->numero_memorando);
+        $this->assertSame(2, $solicitud->procesos()->count());
+        $this->assertSame([24, 48], $solicitud->detalle->pluck('horas')->map(fn ($h) => (int) $h)->all());
+        Storage::disk(ServicioDocumento::DISCO)->assertExists($solicitud->archivo_ruta);
+        $this->assertSame(1, DB::table('auditoria')->where('evento', 'ronda.solicitud_registrada')->count());
+        $this->assertTrue($this->rondas->elegibles($this->ronda, $this->unidad)->isEmpty());
+    }
+
+    public function test_validaciones_de_la_solicitud(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $sinRonda = $this->procesoListo(null);
+
+        $casos = [
+            'sin procesos' => fn () => $this->registrar([]),
+            'proceso fuera de la ronda' => fn () => $this->registrar([$sinRonda->id]),
+            'sin numero' => fn () => $this->registrar([$a->id], null, [24], ' '),
+            'horas no multiplo de 24' => fn () => $this->registrar([$a->id], null, [30]),
+            'sin permiso (analista)' => fn () => $this->registrar([$a->id], $this->analista),
+            'sin permiso (unidad)' => fn () => $this->registrar([$a->id], $this->unidad),
+        ];
+        foreach ($casos as $nombre => $caso) {
+            try {
+                $caso();
+                $this->fail("Debio fallar: {$nombre}");
+            } catch (DomainException) {
+                $this->assertTrue(true);
+            }
+        }
+        $this->assertSame(0, DB::table('solicitudes_publicacion_ronda')->count());
+
+        // archivo que no es PDF
+        $this->expectException(DomainException::class);
+        $this->rondas->registrarSolicitud($this->ronda, TipoProceso::value('id'), $this->jefe, [$a->id], $this->pdfTemporal('memorando.pdf', 'no es pdf'), 'N-1', [24]);
+    }
+
+    public function test_un_proceso_no_puede_estar_en_dos_solicitudes_y_se_limpia_el_archivo(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $this->registrar([$a->id]);
+
+        $temporal = $this->pdfTemporal('memorando.pdf');
+        try {
+            $this->rondas->registrarSolicitud($this->ronda, TipoProceso::value('id'), $this->jefe, [$a->id], $temporal, 'N-2', [24]);
+            $this->fail('Debio fallar');
+        } catch (DomainException) {
+            Storage::disk(ServicioDocumento::DISCO)->assertMissing($temporal[0]);
+        }
+        $this->assertSame(1, DB::table('solicitudes_publicacion_ronda')->count());
+    }
+
+    public function test_la_unidad_remite_sin_memorando_y_compras_lo_registra_por_ronda(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $b = $this->procesoListo($this->ronda);
+
+        // la unidad ya remitio sus documentos legalizados: quedan Legalizado y sin solicitud de publicacion
+        foreach ([$a, $b] as $p) {
+            $this->assertSame('LEGALIZADO', $p->estadoProceso->codigo);
+            $this->assertSame(0, DB::table('solicitudes_publicacion')->where('proceso_id', $p->id)->count());
+            $this->assertFalse((bool) DB::selectOne('select proceso_tiene_solicitud_remitida(?) as v', [$p->id])->v);
+        }
+
+        $this->registrar([$a->id, $b->id], null, [24, 72], 'AIL-RONDA-009-M');
+
+        foreach ([$a, $b] as $p) {
+            $sol = DB::table('solicitudes_publicacion')->where('proceso_id', $p->id)->first();
+            $this->assertSame('AIL-RONDA-009-M', $sol->numero_memorando);
+            $this->assertSame('remitida', $sol->estado);
+            $this->assertSame([24, 72], DB::table('solicitud_publicacion_detalle')->where('solicitud_id', $sol->id)->orderBy('numero_publicacion')->pluck('horas')->map(fn ($h) => (int) $h)->all());
+            $this->assertTrue(Documento::where('proceso_id', $p->id)
+                ->whereHas('tipoDocumento', fn ($q) => $q->where('codigo', ServicioLegalizacion::TIPO_MEMORANDO))->exists());
+            $this->assertTrue((bool) DB::selectOne('select proceso_tiene_solicitud_remitida(?) as v', [$p->id])->v);
+        }
+    }
+
+    public function test_asignar_analista_antes_del_memorando_no_publica_y_al_registrarlo_si(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $procesos = app(ServicioProceso::class);
+
+        // el Jefe asigna al analista pero Compras aun no registra el memorando: sigue Legalizado y sin numero
+        $procesos->asignarAnalista($a->fresh(), $this->analista, $this->jefe);
+        $this->assertSame('LEGALIZADO', $a->fresh()->estadoProceso->codigo);
+        $this->assertNull($a->fresh()->codigo);
+
+        $solicitud = $this->registrar([$a->id]);
+
+        $a = $a->fresh();
+        $this->assertSame(1, $solicitud->publicados);
+        $this->assertSame('PARA_PUBLICAR', $a->estadoProceso->codigo);
+        $this->assertNotNull($a->codigo);
+    }
+
+    public function test_asignar_analista_despues_del_memorando_publica_y_genera_el_numero(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $solicitud = $this->registrar([$a->id]);
+        $this->assertSame(0, $solicitud->publicados); // sin analista asignado todavia
+
+        app(ServicioProceso::class)->asignarAnalista($a->fresh(), $this->analista, $this->jefe);
+
+        $a = $a->fresh();
+        $this->assertSame('PARA_PUBLICAR', $a->estadoProceso->codigo);
+        $this->assertNotNull($a->codigo);
+    }
+
+    public function test_el_modal_de_remision_no_pide_memorando_a_la_unidad(): void
+    {
+        $p = $this->procesoListo($this->ronda, 'Medicamentos', false); // Para legalizar
+        $this->actingAs($this->unidad);
+
+        Livewire::test(ViewProceso::class, ['record' => $p->getRouteKey()])
+            ->assertActionVisible('transicion_remitir_legalizados')
+            ->assertActionEnabled('transicion_remitir_legalizados')
+            ->mountAction('transicion_remitir_legalizados')
+            ->assertDontSee('Número del memorando')
+            ->assertDontSee('Número de publicaciones solicitadas')
+            ->assertDontSee('Memorando de solicitud de publicación (PDF)');
+    }
+
+    public function test_no_se_registra_el_memorando_si_hay_procesos_del_tipo_sin_legalizar(): void
+    {
+        $listo = $this->procesoListo($this->ronda);
+        $falta = $this->procesoListo($this->ronda, 'Aun sin remitir', false); // Para legalizar
+
+        $mensaje = $this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id);
+        $this->assertStringContainsString('No todos los procesos de este tipo están en estado «Legalizado»', $mensaje);
+        $this->assertStringContainsString("N.° {$falta->id}", $mensaje);
+
+        try {
+            $this->registrar([$listo->id]);
+            $this->fail('Debio bloquear el memorando');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('hasta que todos los procesos estén «Legalizado»', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('solicitudes_publicacion_ronda')->count());
+        // la accion sigue visible para el jefe: asi ve el aviso
+        $this->actingAs($this->jefe);
+        Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])->assertActionVisible('registrar_solicitud');
+
+        // cuando el que faltaba remite, ya se puede
+        $this->remitirLegalizados($falta->fresh(), $this->unidad, [], '', [], [], true);
+        $this->assertNull($this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id));
+        $this->registrar([$listo->id, $falta->id]);
+        $this->assertSame(2, DB::table('solicitud_ronda_procesos')->count());
+    }
+
+    public function test_con_el_memorando_registrado_la_ronda_se_cierra_para_ese_tipo(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $this->registrar([$a->id]);
+
+        // la base lo impide
+        try {
+            $nuevo = new Proceso(['tipo_proceso_id' => $a->tipo_proceso_id, 'objeto_contratacion' => 'Tardio', 'ronda_id' => $this->ronda->id]);
+            $nuevo->forceFill([
+                'creado_por' => $this->unidad->id,
+                'estado_macro_id' => $a->estado_macro_id,
+                'estado_proceso_id' => \App\Models\EstadoProceso::where('codigo', 'INICIO')->value('id'),
+            ]);
+            // dentro de un savepoint: en PostgreSQL un error aborta toda la transaccion de la prueba
+            DB::transaction(fn () => $nuevo->save());
+            $this->fail('Debio impedir crear el proceso');
+        } catch (\Illuminate\Database\QueryException $e) {
+            $this->assertStringContainsString('ya tiene el memorando de solicitud de publicacion', $e->getMessage());
+        }
+
+        // y la pantalla lo avisa en el campo Ronda
+        $this->actingAs($this->unidad);
+        Livewire::test(CreateProceso::class)
+            ->fillForm([
+                'tipo_proceso_id' => $a->tipo_proceso_id,
+                'ronda_id' => $this->ronda->id,
+                'objeto_contratacion' => 'Tardio',
+                'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['ronda_id']);
+        $this->assertSame(0, Proceso::where('objeto_contratacion', 'Tardio')->count());
+    }
+
+    public function test_solo_se_incluyen_procesos_ya_legalizados(): void
+    {
+        $paraLegalizar = $this->procesoListo($this->ronda, 'Aun sin remitir', false);
+
+        $this->assertTrue($this->rondas->elegibles($this->ronda, $this->jefe)->isEmpty());
+        $this->expectException(DomainException::class);
+        $this->registrar([$paraLegalizar->id]);
+    }
+
+    public function test_politica_unidad_ve_pero_no_crea_y_jefe_si(): void
+    {
+        $this->assertTrue($this->unidad->can('viewAny', Ronda::class));
+        $this->assertFalse($this->unidad->can('create', Ronda::class));
+        $this->assertFalse($this->unidad->can('update', $this->ronda));
+        $this->assertTrue($this->jefe->can('create', Ronda::class));
+        $this->assertTrue($this->jefe->can('update', $this->ronda));
+        $this->assertTrue($this->jefe->tienePermiso(ServicioRonda::PERMISO));
+        $this->assertFalse($this->jefe->tienePermiso('documentos.subir')); // el memorando usa su propia transicion de documento
+        $this->assertFalse($this->unidad->tienePermiso(ServicioRonda::PERMISO));
+        $this->assertFalse($this->analista->tienePermiso(ServicioRonda::PERMISO));
+    }
+
+    public function test_jefe_crea_ronda_desde_la_pantalla(): void
+    {
+        $this->actingAs($this->jefe);
+
+        Livewire::test(CreateRonda::class)
+            ->fillForm(['nombre' => 'Ronda 2', 'anio' => 2026, 'descripcion' => 'x', 'activa' => true])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame($this->jefe->id, (int) Ronda::where('nombre', 'Ronda 2')->value('creada_por'));
+
+        Livewire::test(CreateRonda::class)
+            ->fillForm(['nombre' => 'Ronda 2', 'anio' => 2026])
+            ->call('create')
+            ->assertHasFormErrors(['nombre']);
+    }
+
+    public function test_accion_registrar_solicitud_en_la_ronda(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+
+        // la unidad requirente no registra el memorando de la ronda
+        $this->actingAs($this->unidad);
+        Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])->assertActionHidden('registrar_solicitud');
+
+        $this->actingAs($this->jefe);
+        Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])
+            ->assertActionVisible('registrar_solicitud')
+            ->callAction('registrar_solicitud', [
+                'tipo_proceso_id' => $a->tipo_proceso_id,
+                'procesos' => [(string) $a->id],
+                'memorando' => [$this->pdfTemporal('memorando.pdf')[0]],
+                'nombre_memorando' => 'memorando.pdf',
+                'numero_memorando' => 'AIL-UI-1-M',
+                'numero_publicaciones' => 1,
+                'horas_1' => 48,
+            ])
+            ->assertHasNoActionErrors();
+
+        $this->assertSame(1, DB::table('solicitud_ronda_procesos')->where('proceso_id', $a->id)->count());
+
+        // ya no queda nada por incluir: la accion se oculta
+        Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])
+            ->assertActionHidden('registrar_solicitud');
+    }
+
+    public function test_el_avance_se_muestra_por_grupos_de_estados(): void
+    {
+        $this->procesoListo($this->ronda);                                  // Para legalizar -> Legalización
+        $this->procesoListo($this->ronda);
+        $inicio = $this->proceso($this->unidad);
+        $inicio->forceFill(['ronda_id' => $this->ronda->id])->save();       // Inicio
+
+        $texto = $this->rondas->resumenTexto($this->ronda, $this->jefe);
+
+        $this->assertStringContainsString('3 proceso(s)', $texto);
+        $this->assertStringContainsString('Inicio: 1', $texto);
+        $this->assertStringContainsString('En revisión/en corrección: -', $texto);
+        $this->assertStringContainsString('Legalización: 2', $texto);
+        $this->assertStringContainsString('Publicado: -', $texto);
+    }
+
+    public function test_el_proceso_exige_ronda(): void
+    {
+        $this->actingAs($this->unidad);
+
+        Livewire::test(CreateProceso::class)
+            ->fillForm([
+                'tipo_proceso_id' => TipoProceso::value('id'),
+                'objeto_contratacion' => 'Sin ronda',
+                'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['ronda_id' => 'required']);
+    }
+
+    public function test_la_unidad_elige_ronda_al_crear_el_proceso(): void
+    {
+        $this->actingAs($this->unidad);
+
+        Livewire::test(CreateProceso::class)
+            ->fillForm([
+                'tipo_proceso_id' => TipoProceso::value('id'),
+                'ronda_id' => $this->ronda->id,
+                'objeto_contratacion' => 'Medicamentos en ronda',
+                'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame($this->ronda->id, (int) Proceso::where('objeto_contratacion', 'Medicamentos en ronda')->value('ronda_id'));
+    }
+
+    public function test_la_ronda_lista_solo_los_procesos_visibles(): void
+    {
+        $mio = $this->procesoListo($this->ronda);
+        $otraUnidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+        $ajeno = $this->proceso($otraUnidad);
+        $ajeno->forceFill(['ronda_id' => $this->ronda->id])->save();
+        $this->asignar($ajeno, $otraUnidad, 'UNIDAD_REQUIRENTE', $otraUnidad);
+
+        $this->actingAs($this->unidad);
+        Livewire::test(ProcesosRelationManager::class, ['ownerRecord' => $this->ronda, 'pageClass' => ViewRonda::class])
+            ->assertCanSeeTableRecords([$mio])
+            ->assertCanNotSeeTableRecords([$ajeno]);
+
+        $this->actingAs($this->jefe);
+        Livewire::test(ProcesosRelationManager::class, ['ownerRecord' => $this->ronda, 'pageClass' => ViewRonda::class])
+            ->assertCanSeeTableRecords([$mio, $ajeno]);
+    }
+}

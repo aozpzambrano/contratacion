@@ -10,14 +10,14 @@ use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
-/** Cambio obligatorio de la clave inicial en el primer ingreso. */
+/** Cambio de clave: obligatorio con la clave inicial (primer ingreso) y voluntario despues desde el Escritorio. */
 class CambiarClave extends Page
 {
     protected static bool $shouldRegisterNavigation = false;
 
     protected static ?string $slug = 'cambiar-clave';
 
-    protected static ?string $title = 'Cambiar clave';
+    protected static ?string $title = 'Actualizar contraseña';
 
     protected string $view = 'filament.pages.cambiar-clave';
 

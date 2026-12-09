@@ -7,6 +7,9 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
+use Illuminate\Support\Facades\DB;
 use Filament\Schemas\Schema;
 
 class ProcesoForm
@@ -21,7 +24,30 @@ class ProcesoForm
                         ->label('Tipo de proceso')
                         ->relationship('tipoProceso', 'nombre', fn ($query) => $query->where('activo', true))
                         ->default(fn () => \App\Models\TipoProceso::where('activo', true)->orderBy('id')->value('id'))
+                        ->live()
+                        ->afterStateUpdated(fn (Set $set) => $set('ronda_id', null))
                         ->required(),
+                    Select::make('ronda_id')
+                        ->label('Ronda')
+                        ->helperText('Ronda (convenio) a la que pertenece el proceso. Si Compras ya registró el memorando de solicitud de publicación de la ronda para este tipo de proceso, la ronda ya no se ofrece.')
+                        ->required()
+                        ->relationship('ronda', 'nombre', fn ($query, Get $get) => $query
+                            ->where('activa', true)
+                            ->where(fn ($q) => $q
+                                ->whereNotExists(fn ($s) => $s->select(DB::raw(1))->from('solicitudes_publicacion_ronda as sr')
+                                    ->whereColumn('sr.ronda_id', 'rondas_contratacion.id')
+                                    ->where('sr.tipo_proceso_id', (int) $get('tipo_proceso_id')))
+                                ->orWhere('rondas_contratacion.id', (int) $get('ronda_id')))
+                            ->orderByDesc('anio')->orderBy('nombre'))
+                        ->getOptionLabelFromRecordUsing(fn ($record) => $record->nombre.' ('.$record->anio.')')
+                        ->searchable()->preload()
+                        ->rule(fn (Get $get) => function (string $atributo, $valor, \Closure $fallar) use ($get) {
+                            if ($valor && DB::table('solicitudes_publicacion_ronda')->where('ronda_id', $valor)->where('tipo_proceso_id', (int) $get('tipo_proceso_id'))->exists()) {
+                                $fallar('Compras ya registró el memorando de solicitud de publicación de esta ronda para este tipo de proceso: no se pueden crear más procesos en ella.');
+                            }
+                        })
+                        ->disabled(fn (?\App\Models\Proceso $record) => $record !== null
+                            && DB::table('solicitud_ronda_procesos')->where('proceso_id', $record->id)->exists()),
                     Textarea::make('objeto_contratacion')
                         ->label('Objeto de contratación')
                         ->required()

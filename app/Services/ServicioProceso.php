@@ -339,6 +339,29 @@ class ServicioProceso
         }
     }
 
+    /**
+     * El Jefe pudo asignar al analista ANTES de que Compras registrara el memorando de la ronda: en ese caso el proceso
+     * sigue Legalizado sin codigo. Al registrarse el memorando se completa el paso pendiente (Para publicar + numero).
+     * Devuelve true si el proceso paso a Para publicar.
+     */
+    public function publicarSiYaTieneAnalista(Proceso $proceso, User $registrador): bool
+    {
+        $proceso = $proceso->fresh(['estadoProceso']);
+        if ($proceso->estadoProceso?->codigo !== 'LEGALIZADO' || $proceso->solicitudRemitida() === null) {
+            return false;
+        }
+
+        $rolId = Rol::where('codigo', 'COMPRAS_ANALISTA')->value('id');
+        $analista = $proceso->asignaciones()->where('rol_id', $rolId)->where('activo', true)->latest('id')->first()?->usuario;
+        if ($analista === null || ! $this->tieneAsignacionDesdeEstado($proceso, 'COMPRAS_ANALISTA', $analista)) {
+            return false;
+        }
+
+        $this->publicarAlAsignar($proceso, $analista, $registrador, "{$registrador->name} registró el memorando de la ronda: el proceso pasa a publicación");
+
+        return true;
+    }
+
     /** Ejecuta dentro de una transaccion (savepoint si ya hay una) y traduce el error de la base. */
     private function ejecutar(callable $accion): mixed
     {

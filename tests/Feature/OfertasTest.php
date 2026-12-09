@@ -1638,7 +1638,7 @@ class OfertasTest extends TestCase
         $contenido = $this->descargarCheckList($proceso->fresh());
         $this->assertStringStartsWith('PK', $contenido, 'se descarga igual');
 
-        // la leyenda va con los signos << >> y en cursiva
+        // la leyenda va con los signos << >>, en cursiva y resaltada en amarillo
         $ruta = tempnam(sys_get_temp_dir(), 'chk_');
         file_put_contents($ruta, $contenido);
         $docx = new \ZipArchive;
@@ -1646,6 +1646,7 @@ class OfertasTest extends TestCase
         $xml = $docx->getFromName('word/document.xml');
         $docx->close();
         @unlink($ruta);
+        $this->assertMatchesRegularExpression('#<w:highlight w:val="yellow"/>(?:(?!</w:r>).)*&lt;&lt;Colocar el nombre de la Unidad Requirente&gt;&gt;#s', $xml);
         $this->assertMatchesRegularExpression('#<w:i/><w:iCs/>(?:(?!</w:r>).)*&lt;&lt;Colocar el nombre de la Unidad Requirente&gt;&gt;#s', $xml);
     }
 
@@ -1811,7 +1812,7 @@ class OfertasTest extends TestCase
         $proceso = $this->proceso->fresh();
         $this->assertSame('CONTRACTUAL', $proceso->estadoMacro->codigo);
         $this->assertSame('GENERACION_ORDEN_COMPRA', $proceso->estadoProceso->codigo);
-        $this->assertSame('Legalizacion Orden de Compra', $proceso->estadoProceso->nombre);
+        $this->assertSame('Suscripcion y legalizacion del contrato / orden de compra', $proceso->estadoProceso->nombre);
     }
 
     public function test_el_checklist_y_agregar_documentos_no_aparecen_antes_de_aprobarse(): void

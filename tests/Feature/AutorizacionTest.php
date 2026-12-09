@@ -45,8 +45,8 @@ class AutorizacionTest extends TestCase
     {
         $adminContrato = User::factory()->conRoles('ADMIN_CONTRATO')->create();
 
-        $this->assertTrue($adminContrato->tienePermisoEnFase('procesos.cerrar', 'CONTRACTUAL'));
-        $this->assertFalse($adminContrato->tienePermisoEnFase('procesos.cerrar', 'PREPARATORIA'));
+        $this->assertTrue($adminContrato->tienePermisoEnFase('ejecucion.finalizar', 'EJECUCION_CONTRACTUAL'));
+        $this->assertFalse($adminContrato->tienePermisoEnFase('ejecucion.finalizar', 'PREPARATORIA'));
     }
 
     public function test_acceso_al_panel(): void

@@ -12,6 +12,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -103,8 +104,13 @@ class ServicioLegalizacion
             $transicion = $this->transicionRemitir($proceso, $usuario)
                 ?? throw new DomainException('No puede remitir documentos legalizados en este momento.');
 
-            $numeroMemorando = trim($numeroMemorando);
-            $horas = $this->validarDatos($numeroMemorando, $horas);
+            // Primera remision (Para legalizar): la unidad NO carga el memorando; lo registra el Jefe de Compras una vez por ronda
+            // y tipo (ServicioRonda). Si llega un memorando propio (flujo individual) se registra la solicitud como siempre.
+            $sinMemorando = $transicion->codigo === 'remitir_legalizados' && empty($memorando[0]) && trim($numeroMemorando) === '';
+            if (! $sinMemorando) {
+                $numeroMemorando = trim($numeroMemorando);
+                $horas = $this->validarDatos($numeroMemorando, $horas);
+            }
 
             $pendientes = $this->documentos->documentosPorLegalizar($proceso);
             foreach ($pendientes as $documento) {
@@ -112,7 +118,7 @@ class ServicioLegalizacion
                     throw new DomainException("Cargue el PDF legalizado de \"{$documento->titulo}\".");
                 }
             }
-            if (empty($memorando[0])) {
+            if (! $sinMemorando && empty($memorando[0])) {
                 throw new DomainException('Cargue el memorando de solicitud de publicación (PDF).');
             }
             if (empty($personal[0])) {
@@ -122,7 +128,7 @@ class ServicioLegalizacion
             $tipoMemorando = TipoDocumento::where('codigo', self::TIPO_MEMORANDO)->where('activo', true)->first()
                 ?? throw new DomainException('El tipo de documento "Memorando de solicitud de publicación" no está disponible.');
 
-            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $adicionales, $distributivos, $personal) {
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $adicionales, $distributivos, $personal, $sinMemorando) {
                 // Reapertura: los datos del ciclo anterior quedan en el historial y se abre el ciclo nuevo
                 if ($transicion->codigo === self::REABRIR) {
                     $transicion = $this->abrirNuevoCiclo($proceso, $usuario, $transicion);
@@ -133,10 +139,13 @@ class ServicioLegalizacion
                     $this->documentos->legalizarDocumento($documento, $ruta, $nombre, $usuario);
                 }
 
-                $docMemorando = $this->documentos->guardarInterno(
-                    $proceso, $tipoMemorando, "Memorando N.° {$numeroMemorando}", $memorando[0], $memorando[1] ?? basename($memorando[0]), null, $usuario
-                );
-                DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$docMemorando->id, 'registrar_sin_revision', $usuario->id, null]);
+                $docMemorando = null;
+                if (! $sinMemorando) {
+                    $docMemorando = $this->documentos->guardarInterno(
+                        $proceso, $tipoMemorando, "Memorando N.° {$numeroMemorando}", $memorando[0], $memorando[1] ?? basename($memorando[0]), null, $usuario
+                    );
+                    DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$docMemorando->id, 'registrar_sin_revision', $usuario->id, null]);
+                }
 
                 // Fichas tecnicas, certificados, etc.: cada archivo es un documento del tipo; si falta alguno
                 // requerido, la regla de la base lo informa por nombre ("Faltan documentos requeridos: ...").
@@ -164,19 +173,22 @@ class ServicioLegalizacion
                 $doc = $this->documentos->guardarInterno($proceso, $tipoPersonal, 'Personal para designación — ciclo '.$proceso->ciclo, $personal[0], ($personal[1] ?? '') ?: basename($personal[0]), null, $usuario);
                 DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
 
-                $solicitudId = DB::table('solicitudes_publicacion')->insertGetId([
-                    'proceso_id' => $proceso->id,
-                    'ciclo' => $proceso->ciclo,
-                    'numero_memorando' => $numeroMemorando,
-                    'memorando_documento_id' => $docMemorando->id,
-                    'remitida_por' => $usuario->id,
-                ]);
-                foreach (array_values($horas) as $i => $h) {
-                    DB::table('solicitud_publicacion_detalle')->insert([
-                        'solicitud_id' => $solicitudId,
-                        'numero_publicacion' => $i + 1,
-                        'horas' => $h,
+                $solicitudId = null;
+                if (! $sinMemorando) {
+                    $solicitudId = DB::table('solicitudes_publicacion')->insertGetId([
+                        'proceso_id' => $proceso->id,
+                        'ciclo' => $proceso->ciclo,
+                        'numero_memorando' => $numeroMemorando,
+                        'memorando_documento_id' => $docMemorando->id,
+                        'remitida_por' => $usuario->id,
                     ]);
+                    foreach (array_values($horas) as $i => $h) {
+                        DB::table('solicitud_publicacion_detalle')->insert([
+                            'solicitud_id' => $solicitudId,
+                            'numero_publicacion' => $i + 1,
+                            'horas' => $h,
+                        ]);
+                    }
                 }
 
                 DB::table('auditoria')->insert([
@@ -186,12 +198,12 @@ class ServicioLegalizacion
                     'entidad_id' => $proceso->id,
                     'valores_nuevos' => json_encode([
                         'solicitud_id' => $solicitudId,
-                        'numero_memorando' => $numeroMemorando,
-                        'horas' => array_values($horas),
+                        'numero_memorando' => $sinMemorando ? null : $numeroMemorando,
+                        'horas' => $sinMemorando ? [] : array_values($horas),
                     ]),
                 ]);
 
-                // Las reglas de la BD comprueban que todo quedo legalizado y que existe la solicitud.
+                // Las reglas de la BD comprueban que todo quedo legalizado (y la solicitud, en las remisiones con memorando propio).
                 $this->procesos->aplicarTransicion($proceso, $transicion, $usuario);
             });
         } catch (QueryException $e) {
@@ -229,7 +241,7 @@ class ServicioLegalizacion
     }
 
     /** @return array<int, int> horas validadas */
-    private function validarDatos(string $numeroMemorando, array $horas): array
+    public function validarDatos(string $numeroMemorando, array $horas): array
     {
         if ($numeroMemorando === '' || mb_strlen($numeroMemorando) > 60) {
             throw new DomainException('Ingrese el número del memorando (máximo 60 caracteres).');

@@ -21,6 +21,7 @@ class ProcesosTable
                 TextColumn::make('objeto_contratacion')->label('Objeto de contratación')->limit(60)->searchable()->wrap(),
                 TextColumn::make('estadoMacro.nombre')->label('Fase')->badge(),
                 TextColumn::make('estadoProceso.nombre')->label('Estado')->badge(),
+                TextColumn::make('ronda.nombre')->label('Ronda')->placeholder('-')->toggleable(),
                 TextColumn::make('ciclo')->label('Ciclo')->toggleable(),
                 TextColumn::make('creador.name')->label('Creado por')->toggleable(),
                 TextColumn::make('created_at')->label('Creado')->dateTime('d/m/Y H:i')->sortable()

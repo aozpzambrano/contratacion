@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 
@@ -20,11 +21,16 @@ class Proceso extends Model
      * solo cambian con las transiciones (aplicar_transicion_proceso) y un trigger lo impone.
      */
     protected $fillable = [
-        'tipo_proceso_id', 'objeto_contratacion', 'codigo_cpc', 'observacion',
+        'tipo_proceso_id', 'objeto_contratacion', 'codigo_cpc', 'observacion', 'ronda_id',
     ];
 
     /** Roles que ven todos los procesos. El resto ve solo los asignados (y la unidad requirente, los que creo). */
     public const ROLES_VEN_TODOS = ['ADMIN', 'CONSULTA', 'COMPRAS_JEFE'];
+
+    /** Roles que ven todos los procesos que estan en la fase Contractual (suscripcion, designacion, administracion y cierre). */
+    public const ROLES_FASE_CONTRACTUAL = ['CONTRACTUAL', 'JEFE_ADMIN_CONTRATO'];
+
+    public const ESTADOS_FASE_CONTRACTUAL = ['GENERACION_ORDEN_COMPRA', 'ASIGNACION_ADMINISTRADOR', 'ADMINISTRACION_CONTRATO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'];
 
     /** Estados en los que se pueden corregir los datos del proceso (supuesto de la Entrega D1). */
     public const ESTADOS_EDITABLES = ['INICIO', 'EN_CORRECCION'];
@@ -32,6 +38,11 @@ class Proceso extends Model
     public function tipoProceso(): BelongsTo
     {
         return $this->belongsTo(TipoProceso::class, 'tipo_proceso_id');
+    }
+
+    public function ronda(): BelongsTo
+    {
+        return $this->belongsTo(Ronda::class, 'ronda_id');
     }
 
     public function estadoMacro(): BelongsTo
@@ -52,6 +63,18 @@ class Proceso extends Model
     public function items(): HasMany
     {
         return $this->hasMany(ProcesoItem::class, 'proceso_id')->orderBy('numero_linea');
+    }
+
+    /** Orden de compra del proceso (se registra al suscribir y legalizar el contrato). */
+    public function ordenCompra(): HasOne
+    {
+        return $this->hasOne(OrdenCompra::class, 'proceso_id')->latestOfMany();
+    }
+
+    /** Plan de entregas del contrato, en orden. */
+    public function entregas(): HasMany
+    {
+        return $this->hasMany(Entrega::class, 'proceso_id')->orderBy('numero_entrega');
     }
 
     public function documentos(): HasMany
@@ -126,6 +149,14 @@ class Proceso extends Model
 
             if ($roles->contains('UNIDAD_REQUIRENTE')) {
                 $q->orWhere('procesos.creado_por', $usuario->id);
+            }
+
+            // Contractual y Jefe de Administradores ven todos los procesos que estan (o pasaron) por la fase contractual
+            if ($roles->intersect(self::ROLES_FASE_CONTRACTUAL)->isNotEmpty()) {
+                $q->orWhereExists(fn ($s) => $s->select(DB::raw(1))
+                    ->from('estados_proceso as ep')
+                    ->whereColumn('ep.id', 'procesos.estado_proceso_id')
+                    ->whereIn('ep.codigo', self::ESTADOS_FASE_CONTRACTUAL));
             }
         });
     }

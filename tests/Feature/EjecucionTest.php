@@ -1,0 +1,326 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Resources\Procesos\Pages\ViewProceso;
+use App\Models\DocumentoFijo;
+use App\Models\Proceso;
+use App\Models\TipoDocumento;
+use App\Models\User;
+use App\Services\ServicioDocumento;
+use App\Services\ServicioDocumentoFijo;
+use App\Filament\Resources\Procesos\RelationManagers\DocumentosRelationManager;
+use App\Filament\Resources\Procesos\Schemas\ProcesoInfolist;
+use App\Services\ServicioEjecucion;
+use App\Services\ServicioExpedientePublicacion;
+use App\Services\ServicioProceso;
+use DomainException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Livewire;
+use Illuminate\Support\Str;
+use ZipArchive;
+use Tests\Feature\Concerns\CreaProcesos;
+use Tests\TestCase;
+
+/** Fase Ejecucion Contractual: documentos y actas del Administrador de Contrato, y finalizacion (acta definitiva o terminacion). */
+class EjecucionTest extends TestCase
+{
+    use CreaProcesos;
+    use RefreshDatabase;
+
+    private ServicioEjecucion $ejecucion;
+
+    private User $unidad;
+
+    private User $jefeAdmin;
+
+    private User $administrador;
+
+    private User $otroAdministrador;
+
+    private User $analista;
+
+    private Proceso $proceso;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake(ServicioDocumento::DISCO);
+        $this->ejecucion = app(ServicioEjecucion::class);
+        $this->unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+        $this->jefeAdmin = User::factory()->conRoles('JEFE_ADMIN_CONTRATO')->create();
+        $this->administrador = User::factory()->conRoles('ADMIN_CONTRATO')->create();
+        $this->otroAdministrador = User::factory()->conRoles('ADMIN_CONTRATO')->create();
+        $this->analista = User::factory()->conRoles('COMPRAS_ANALISTA')->create();
+
+        // proceso en Administracion de Contrato (fase Ejecucion Contractual) con su administrador asignado
+        $this->proceso = $this->proceso($this->unidad, 'Contrato en ejecucion');
+        DB::select("select set_config('app.transicion_en_curso', 'procesos', false)");
+        DB::table('procesos')->where('id', $this->proceso->id)->update([
+            'estado_proceso_id' => DB::table('estados_proceso')->where('codigo', 'ADMINISTRACION_CONTRATO')->value('id'),
+            'estado_macro_id' => DB::table('estados_macro')->where('codigo', 'EJECUCION_CONTRACTUAL')->value('id'),
+        ]);
+        DB::select("select set_config('app.transicion_en_curso', '', false)");
+        $this->proceso = $this->proceso->fresh();
+        $this->asignar($this->proceso, $this->administrador, 'ADMIN_CONTRATO', $this->jefeAdmin);
+
+        // orden de compra y plan de entregas (una entrega al 100 %): sin el plan no se habilita la gestion del contrato
+        [$oferta, $proveedor] = $this->ofertaSeleccionada($this->proceso);
+        $orden = DB::table('ordenes_compra')->insertGetId([
+            'proceso_id' => $this->proceso->id, 'oferta_id' => $oferta, 'proveedor_id' => $proveedor,
+            'numero' => 'OC-PRUEBA-001', 'fecha_orden' => '2026-12-01',
+        ]);
+        DB::table('entregas')->insert([
+            'proceso_id' => $this->proceso->id, 'orden_compra_id' => $orden, 'numero_entrega' => 1,
+            'porcentaje' => 100, 'fecha_maxima' => '2026-12-31',
+        ]);
+    }
+
+    private function tipoId(string $codigo): int
+    {
+        return (int) TipoDocumento::where('codigo', $codigo)->value('id');
+    }
+
+    private function botones(User $u): array
+    {
+        return app(ServicioProceso::class)->transicionesDisponibles($this->proceso->fresh(), $u->fresh())->pluck('codigo')->all();
+    }
+
+    private function documentosDe(string $codigo)
+    {
+        return $this->proceso->fresh()->documentos()->whereHas('tipoDocumento', fn ($q) => $q->where('codigo', $codigo))->get();
+    }
+
+    public function test_solo_el_administrador_asignado_gestiona_y_finaliza(): void
+    {
+        $this->assertTrue($this->ejecucion->puedeRegistrar($this->proceso, $this->administrador));
+        $this->assertContains('finalizar_acta_definitiva', $this->botones($this->administrador));
+        $this->assertContains('terminar_contrato', $this->botones($this->administrador));
+
+        foreach ([$this->otroAdministrador, $this->jefeAdmin, $this->analista, $this->unidad] as $otro) {
+            $this->assertFalse($this->ejecucion->puedeRegistrar($this->proceso, $otro));
+            $this->assertNotContains('finalizar_acta_definitiva', $this->botones($otro));
+            $this->assertNotContains('terminar_contrato', $this->botones($otro));
+        }
+    }
+
+    public function test_el_administrador_registra_varias_actas_provisionales_legalizadas(): void
+    {
+        $n = $this->ejecucion->registrar($this->proceso, $this->administrador, $this->tipoId('ACTA_ENTREGA_RECEPCION_PROVISIONAL'), 'Entrega parcial', [
+            $this->pdfTemporal('acta1.pdf'), $this->pdfTemporal('acta2.pdf'),
+        ]);
+        $this->ejecucion->registrar($this->proceso, $this->administrador, $this->tipoId('ACTA_ENTREGA_RECEPCION_PROVISIONAL'), null, [$this->pdfTemporal('acta3.pdf')]);
+
+        $this->assertSame(2, $n);
+        $actas = $this->documentosDe('ACTA_ENTREGA_RECEPCION_PROVISIONAL');
+        $this->assertCount(3, $actas);
+        $this->assertSame(['LEGALIZADO'], $actas->map(fn ($d) => $d->estadoDocumento->codigo)->unique()->values()->all());
+        $this->assertSame('ADMINISTRACION_CONTRATO', $this->proceso->fresh()->estadoProceso->codigo, 'registrar actas no cambia el estado');
+    }
+
+    public function test_registrar_documentos_de_entrega_y_solicitudes_de_pago(): void
+    {
+        $this->ejecucion->registrar($this->proceso, $this->administrador, $this->tipoId('DOCUMENTO_ENTREGA'), null, [$this->pdfTemporal('entrega.pdf')]);
+        $this->ejecucion->registrar($this->proceso, $this->administrador, $this->tipoId('SOLICITUD_PAGO'), null, [$this->pdfTemporal('pago1.pdf')]);
+        $this->ejecucion->registrar($this->proceso, $this->administrador, $this->tipoId('SOLICITUD_PAGO'), null, [$this->pdfTemporal('pago2.pdf')]);
+
+        $this->assertCount(1, $this->documentosDe('DOCUMENTO_ENTREGA'));
+        $this->assertCount(2, $this->documentosDe('SOLICITUD_PAGO'));
+    }
+
+    public function test_registrar_exige_asignacion_pdf_y_un_tipo_de_gestion(): void
+    {
+        $casos = [
+            'no asignado' => [$this->otroAdministrador, 'ACTA_ENTREGA_RECEPCION_PROVISIONAL', fn () => $this->pdfTemporal('a.pdf')],
+            'no es pdf' => [$this->administrador, 'DOCUMENTO_ENTREGA', fn () => $this->pdfTemporal('a.docx')],
+            'pdf invalido' => [$this->administrador, 'DOCUMENTO_ENTREGA', fn () => $this->pdfTemporal('a.pdf', 'texto')],
+            'sin archivo' => [$this->administrador, 'DOCUMENTO_ENTREGA', fn () => ['', '']],
+            'el acta definitiva va con su boton' => [$this->administrador, 'ACTA_ENTREGA_RECEPCION_DEFINITIVA', fn () => $this->pdfTemporal('a.pdf')],
+        ];
+        foreach ($casos as $caso => [$usuario, $tipo, $archivo]) {
+            try {
+                $this->ejecucion->registrar($this->proceso, $usuario, $this->tipoId($tipo), null, [$archivo()]);
+                $this->fail("debio rechazar: {$caso}");
+            } catch (DomainException) {
+                $this->assertSame(0, $this->proceso->fresh()->documentos()->count(), $caso);
+            }
+        }
+    }
+
+    public function test_finalizar_con_acta_definitiva_deja_el_proceso_finalizado_y_sin_edicion(): void
+    {
+        $this->ejecucion->registrar($this->proceso, $this->administrador, $this->tipoId('ACTA_ENTREGA_RECEPCION_PROVISIONAL'), null, [$this->pdfTemporal('provisional.pdf')]);
+
+        $this->ejecucion->finalizarConActaDefinitiva($this->proceso, $this->administrador, $this->pdfTemporal('definitiva.pdf'));
+
+        $p = $this->proceso->fresh();
+        $this->assertSame('FINALIZADO_ACTA_DEFINITIVA', $p->estadoProceso->codigo);
+        $this->assertSame('Finalizado por Acta Entrega Recepcion Definitiva', $p->estadoProceso->nombre);
+        $this->assertSame('FINALIZADO', $p->estadoMacro->codigo);
+        $this->assertTrue((bool) $p->estadoProceso->es_final);
+        $definitiva = $this->documentosDe('ACTA_ENTREGA_RECEPCION_DEFINITIVA');
+        $this->assertCount(1, $definitiva);
+        $this->assertSame('LEGALIZADO', $definitiva[0]->estadoDocumento->codigo);
+
+        // ya no se edita ni se registra nada
+        $this->assertFalse($this->ejecucion->puedeRegistrar($p, $this->administrador));
+        $this->assertSame([], $this->botones($this->administrador));
+        $this->assertFalse(app(ServicioDocumento::class)->puedeSubir($p, $this->administrador));
+        $this->assertFalse($p->esEditable());
+    }
+
+    public function test_no_se_finaliza_sin_ser_el_administrador_asignado(): void
+    {
+        foreach ([$this->otroAdministrador, $this->jefeAdmin] as $otro) {
+            try {
+                $this->ejecucion->finalizarConActaDefinitiva($this->proceso, $otro, $this->pdfTemporal('definitiva.pdf'));
+                $this->fail('debio rechazar');
+            } catch (DomainException) {
+                $this->assertSame('ADMINISTRACION_CONTRATO', $this->proceso->fresh()->estadoProceso->codigo);
+            }
+        }
+    }
+
+    public function test_terminar_el_contrato_exige_motivo_y_documento_y_queda_en_el_historial(): void
+    {
+        try {
+            $this->ejecucion->terminar($this->proceso, $this->administrador, '   ', $this->pdfTemporal('terminacion.pdf'));
+            $this->fail('debio exigir el motivo');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('motivo', $e->getMessage());
+        }
+        $this->assertSame('ADMINISTRACION_CONTRATO', $this->proceso->fresh()->estadoProceso->codigo);
+
+        $this->ejecucion->terminar($this->proceso, $this->administrador, 'Incumplimiento de las entregas pactadas', $this->pdfTemporal('terminacion.pdf'));
+
+        $p = $this->proceso->fresh();
+        $this->assertSame('TERMINADO', $p->estadoProceso->codigo);
+        $this->assertSame('FINALIZADO', $p->estadoMacro->codigo);
+        $this->assertCount(1, $this->documentosDe('TERMINACION_CONTRATO'));
+        $this->assertSame('Incumplimiento de las entregas pactadas', DB::table('historial_estados_proceso')
+            ->where('proceso_id', $p->id)->where('estado_destino_id', $p->estado_proceso_id)->value('comentario'));
+        $this->assertSame([], $this->botones($this->administrador));
+    }
+
+    public function test_finalizar_y_terminar_son_excluyentes(): void
+    {
+        $this->ejecucion->terminar($this->proceso, $this->administrador, 'Mutuo acuerdo', $this->pdfTemporal('terminacion.pdf'));
+
+        $this->expectException(DomainException::class);
+        $this->ejecucion->finalizarConActaDefinitiva($this->proceso->fresh(), $this->administrador, $this->pdfTemporal('definitiva.pdf'));
+    }
+
+    public function test_visibilidad_del_proceso_en_ejecucion_y_finalizado(): void
+    {
+        $this->ejecucion->finalizarConActaDefinitiva($this->proceso, $this->administrador, $this->pdfTemporal('definitiva.pdf'));
+        $contractual = User::factory()->conRoles('CONTRACTUAL')->create();
+
+        $ver = fn (User $u) => Proceso::query()->visiblesPara($u->fresh())->whereKey($this->proceso->id)->exists();
+
+        $this->assertTrue($ver($this->administrador), 'el administrador asignado conserva el proceso finalizado');
+        $this->assertTrue($ver($this->jefeAdmin));
+        $this->assertTrue($ver($contractual));
+        $this->assertFalse($ver($this->otroAdministrador), 'el administrador no asignado no lo ve');
+    }
+
+    public function test_el_administrador_gestiona_desde_la_pantalla_del_proceso(): void
+    {
+        $this->actingAs($this->administrador);
+        $ver = fn () => Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()]);
+        $pdf = $this->pdfTemporal('acta.pdf');
+
+        $ver()->assertActionVisible('registrar_documento_ejecucion')
+            ->assertActionVisible('transicion_finalizar_acta_definitiva')
+            ->assertActionVisible('transicion_terminar_contrato')
+            ->callAction('registrar_documento_ejecucion', [])
+            ->assertHasActionErrors(['tipo_id' => 'required', 'archivos' => 'required']);
+
+        $ver()->callAction('registrar_documento_ejecucion', [
+            'tipo_id' => $this->tipoId('ACTA_ENTREGA_RECEPCION_PROVISIONAL'),
+            'archivos' => [$pdf[0]], 'nombre_archivos' => [$pdf[0] => $pdf[1]],
+        ])->assertHasNoActionErrors();
+        $this->assertCount(1, $this->documentosDe('ACTA_ENTREGA_RECEPCION_PROVISIONAL'));
+
+        $ver()->callAction('transicion_terminar_contrato', [])
+            ->assertHasActionErrors(['motivo' => 'required', 'documento' => 'required']);
+        $this->assertSame('ADMINISTRACION_CONTRATO', $this->proceso->fresh()->estadoProceso->codigo);
+
+        $acta = $this->pdfTemporal('definitiva.pdf');
+        $ver()->callAction('transicion_finalizar_acta_definitiva', ['acta' => [$acta[0]], 'nombre_acta' => [$acta[0] => $acta[1]]])
+            ->assertHasNoActionErrors();
+        $this->assertSame('FINALIZADO_ACTA_DEFINITIVA', $this->proceso->fresh()->estadoProceso->codigo);
+    }
+
+    public function test_el_administrador_termina_el_contrato_desde_la_pantalla(): void
+    {
+        $this->actingAs($this->administrador);
+        $doc = $this->pdfTemporal('terminacion.pdf');
+
+        Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
+            ->callAction('transicion_terminar_contrato', ['motivo' => 'Mutuo acuerdo', 'documento' => [$doc[0]], 'nombre_documento' => [$doc[0] => $doc[1]]])
+            ->assertHasNoActionErrors();
+
+        $this->assertSame('TERMINADO', $this->proceso->fresh()->estadoProceso->codigo);
+    }
+
+    public function test_quien_no_es_el_administrador_asignado_no_ve_los_botones(): void
+    {
+        // el Jefe de Administradores ve el proceso pero no gestiona (el administrador no asignado ni siquiera lo ve)
+        foreach ([$this->jefeAdmin] as $otro) {
+            $this->actingAs($otro);
+            $componente = Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()]);
+            $componente->assertActionDoesNotExist('registrar_documento_ejecucion')
+                ->assertActionDoesNotExist('transicion_finalizar_acta_definitiva')
+                ->assertActionDoesNotExist('transicion_terminar_contrato');
+        }
+    }
+
+    public function test_el_administrador_de_contrato_no_ve_ofertas_pero_si_proceso_y_publicaciones(): void
+    {
+        $this->assertTrue(ProcesoInfolist::esAdministradorContrato($this->administrador));
+        foreach ([$this->analista, $this->jefeAdmin, $this->unidad, User::factory()->conRoles('ADMIN')->create(), User::factory()->conRoles('COMISION_TECNICA')->create()] as $otro) {
+            $this->assertFalse(ProcesoInfolist::esAdministradorContrato($otro));
+        }
+        $this->assertFalse(ProcesoInfolist::esAdministradorContrato(null));
+    }
+
+    public function test_el_administrador_asignado_genera_el_expediente_completo_en_zip_con_los_fijos_de_compras(): void
+    {
+        $this->ejecucion->registrar($this->proceso, $this->administrador, $this->tipoId('SOLICITUD_PAGO'), null, [$this->pdfTemporal('pago.pdf')]);
+        $servicio = app(ServicioExpedientePublicacion::class);
+        $p = $this->proceso->fresh();
+
+        // documento fijo de Compras cargado: el expediente completo lo incluye tambien para el administrador
+        $fijo = DocumentoFijo::where('codigo', 'REGLAMENTO_INTERNO')->firstOrFail();
+        $temporal = 'temporal/'.Str::uuid().'.tmp';
+        Storage::disk(ServicioDocumento::DISCO)->put($temporal, "%PDF-1.4\nreglamento");
+        app(ServicioDocumentoFijo::class)->reemplazar($fijo, $temporal, 'Reglamento_Interno.pdf', User::factory()->conRoles('ADMIN')->create());
+
+        $this->assertTrue($servicio->puedeGenerar($p, $this->administrador->fresh()));
+        $this->assertFalse($servicio->puedeGenerar($p, $this->otroAdministrador->fresh()), 'solo el administrador asignado');
+
+        $claves = $servicio->marcadasPorDefecto($p, $this->administrador->fresh());
+        $this->assertNotEmpty($claves);
+        $this->assertNotEmpty(preg_grep('/^fijo_/', $claves), 'el expediente es completo: incluye los documentos fijos');
+        $this->assertSame($servicio->opciones($p, $this->administrador->fresh())->count(), count($claves));
+        [$ruta] = $servicio->generar($p, $this->administrador->fresh(), $claves);
+        $zip = new ZipArchive;
+        $zip->open($ruta);
+        $this->assertGreaterThan(0, $zip->numFiles);
+        $zip->close();
+        @unlink($ruta);
+
+        $this->actingAs($this->administrador);
+        Livewire::test(DocumentosRelationManager::class, ['ownerRecord' => $p, 'pageClass' => ViewProceso::class])
+            ->assertSee('Generar Expediente');
+    }
+
+    public function test_el_administrador_sigue_generando_el_expediente_con_el_contrato_finalizado(): void
+    {
+        $this->ejecucion->finalizarConActaDefinitiva($this->proceso, $this->administrador, $this->pdfTemporal('definitiva.pdf'));
+
+        $this->assertTrue(app(ServicioExpedientePublicacion::class)->puedeGenerar($this->proceso->fresh(), $this->administrador->fresh()));
+    }
+}

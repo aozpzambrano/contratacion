@@ -49,7 +49,7 @@ class EditProveedor extends EditRecord
                     Select::make('otro_id')
                         ->label('Fusionar con (busque por RUC o razón social)')
                         ->searchable()
-                        ->getSearchResultsUsing(fn (string $busqueda) => collect($servicio->buscar($busqueda))->except($actual->id)->all())
+                        ->getSearchResultsUsing(fn (string $search) => collect($servicio->buscar($search))->except($actual->id)->all())
                         ->getOptionLabelUsing(fn ($value) => ($p = Proveedor::withTrashed()->find($value)) ? $servicio->etiqueta($p) : null)
                         ->live()
                         ->required(),

@@ -197,6 +197,9 @@ class ServicioDocumento
         'CHECKLIST', 'HOJA_RUTA_SOLICITUD_PUBLICACION', 'MEMORANDO_RESPUESTA_PUBLICACION', 'PUBLICACION_NECESIDAD', 'NOTIFICACION_CORREO', 'HOJA_RUTA_INFORME_SELECCION',
         // ocultos hasta definir desde que boton se cargan
         'ORDEN_COMPRA', 'MEMORANDO_DEVOLUCION', 'PROFORMA',
+        // Fase contractual y ejecucion contractual: se cargan desde los botones de esas fases
+        'CONTRATO_ORDEN_COMPRA_LEGALIZADA', 'DESIGNACION_ADMINISTRADOR', 'ACTA_ENTREGA_RECEPCION_PROVISIONAL', 'ACTA_ENTREGA_RECEPCION_DEFINITIVA',
+        'DOCUMENTO_ENTREGA', 'SOLICITUD_PAGO', 'DOCUMENTO_GESTION_CONTRATO', 'TERMINACION_CONTRATO',
     ];
 
     /** Estados en los que el autor puede eliminar o versionar su propio "Otros documentos". */

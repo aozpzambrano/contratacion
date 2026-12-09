@@ -4,6 +4,9 @@
 -- =====================================================================
 BEGIN;
 
+-- Todo proceso pertenece a una ronda: las pruebas usan esta ronda por defecto
+INSERT INTO rondas_contratacion (nombre,anio) VALUES ('Ronda de pruebas',2026);
+
 CREATE FUNCTION pg_temp.falla(p_sql text, p_frag text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     EXECUTE p_sql;
@@ -40,7 +43,7 @@ END $$;
 
 DO $prueba$
 DECLARE
-    u_ur bigint; u_cj bigint; u_ca bigint; u_ct bigint; u_ac bigint; u_x bigint;
+    u_ur bigint; u_cj bigint; u_ca bigint; u_ct bigint; u_ac bigint; u_cn bigint; u_ja bigint; u_x bigint;
     v_p bigint; v_p2 bigint; v_p3 bigint; v_p4 bigint; v_tmp bigint; v_d2 bigint; v_ver2 bigint; v_it1 bigint; v_it2 bigint;
     v_pub1 bigint; v_pub2 bigint; v_d bigint; v_arch bigint; v_ver bigint; v_rev bigint; v_obs bigint;
     v_prov bigint[]; v_of bigint[]; v_oc bigint; v_ent bigint; i int;
@@ -58,9 +61,12 @@ BEGIN
     INSERT INTO users (name,email) VALUES ('Analista','ca@t.ec') RETURNING id INTO u_ca;
     INSERT INTO users (name,email) VALUES ('Comision','ct@t.ec') RETURNING id INTO u_ct;
     INSERT INTO users (name,email) VALUES ('Admin Contrato','ac@t.ec') RETURNING id INTO u_ac;
+    INSERT INTO users (name,email) VALUES ('Contractual','cn@t.ec') RETURNING id INTO u_cn;
+    INSERT INTO users (name,email) VALUES ('Jefe Administradores','ja@t.ec') RETURNING id INTO u_ja;
     INSERT INTO users (name,email) VALUES ('Sin Rol','x@t.ec') RETURNING id INTO u_x;
     INSERT INTO usuario_rol SELECT u, r.id FROM (VALUES (u_ur,'UNIDAD_REQUIRENTE'),(u_cj,'COMPRAS_JEFE'),
-        (u_ca,'COMPRAS_ANALISTA'),(u_ct,'COMISION_TECNICA'),(u_ac,'ADMIN_CONTRATO')) m(u,rol)
+        (u_ca,'COMPRAS_ANALISTA'),(u_ct,'COMISION_TECNICA'),(u_ac,'ADMIN_CONTRATO'),
+        (u_cn,'CONTRACTUAL'),(u_ja,'JEFE_ADMIN_CONTRATO')) m(u,rol)
         JOIN roles r ON r.codigo = m.rol;
 
     SELECT id INTO v_tp  FROM tipos_proceso LIMIT 1;
@@ -68,8 +74,8 @@ BEGIN
     SELECT id INTO v_ini FROM estados_proceso WHERE codigo='INICIO';
 
     -- 1. Crear proceso: genera historial inicial
-    INSERT INTO procesos (tipo_proceso_id, objeto_contratacion, estado_macro_id, estado_proceso_id, creado_por)
-    VALUES (v_tp, 'Adquisicion de canulas', v_mac, v_ini, u_ur) RETURNING id INTO v_p;
+    INSERT INTO procesos (tipo_proceso_id, objeto_contratacion, estado_macro_id, estado_proceso_id, creado_por,ronda_id)
+    VALUES (v_tp, 'Adquisicion de canulas', v_mac, v_ini, u_ur,(SELECT id FROM rondas_contratacion WHERE nombre='Ronda de pruebas')) RETURNING id INTO v_p;
     PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso WHERE proceso_id=v_p)=1,
         'crear proceso registra historial inicial');
     INSERT INTO proceso_items (proceso_id,numero_linea,cum,descripcion,cantidad) VALUES
@@ -88,7 +94,7 @@ BEGIN
     INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
         SELECT v_p,m.u,r.id,m.f,u_cj FROM (VALUES
             (u_ur,'UNIDAD_REQUIRENTE',f_prep),(u_cj,'COMPRAS_JEFE',f_prep),(u_ca,'COMPRAS_ANALISTA',f_prep),
-            (u_ct,'COMISION_TECNICA',f_pre),(u_ac,'ADMIN_CONTRATO',f_con)) m(u,rol,f)
+            (u_ct,'COMISION_TECNICA',f_pre)) m(u,rol,f)
         JOIN roles r ON r.codigo=m.rol;
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'publicar',u_ca),'no esta permitida');
     -- Documentos requeridos para enviar a revision: informe de necesidad y especificaciones tecnicas, con archivo
@@ -267,8 +273,8 @@ BEGIN
 
     -- Segundo y tercer codigo: correlativo, parametros editables y sin truncar a 3 digitos
     FOR i IN 1..2 LOOP
-        INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por)
-            VALUES (v_tp,'Para codigo '||i,v_mac,v_ini,u_ur) RETURNING id INTO v_tmp;
+        INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+            VALUES (v_tp,'Para codigo '||i,v_mac,v_ini,u_ur,(SELECT id FROM rondas_contratacion WHERE nombre='Ronda de pruebas')) RETURNING id INTO v_tmp;
         PERFORM set_config('app.transicion_en_curso','procesos',true);
         UPDATE procesos SET estado_macro_id=(SELECT id FROM estados_macro WHERE codigo='PRECONTRACTUAL'),
                estado_proceso_id=(SELECT id FROM estados_proceso WHERE codigo='PARA_PUBLICAR') WHERE id=v_tmp;
@@ -420,26 +426,91 @@ BEGIN
     PERFORM pg_temp.verifica((SELECT em.codigo||'/'||ep.codigo FROM procesos p JOIN estados_macro em ON em.id=p.estado_macro_id
         JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='CONTRACTUAL/GENERACION_ORDEN_COMPRA',
         'generar orden de compra pasa a la fase Contractual (Legalizacion Orden de Compra)');
-    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'iniciar_administracion',u_ca),'No existe una orden de compra');
-    INSERT INTO ordenes_compra (proceso_id,oferta_id,proveedor_id,fecha_orden,administrador_nombre,administrador_user_id)
-        VALUES (v_p,v_of[3],v_prov[3],now(),'Admin Contrato',u_ac) RETURNING id INTO v_oc;
-    PERFORM aplicar_transicion_proceso(v_p,'iniciar_administracion',u_ca);
-    INSERT INTO entregas (proceso_id,orden_compra_id,numero_entrega,fecha_entrega,responsable_id)
-        VALUES (v_p,v_oc,1,current_date,u_ac) RETURNING id INTO v_ent;
-    INSERT INTO entrega_items (proceso_id,entrega_id,proceso_item_id,cantidad) VALUES (v_p,v_ent,v_it1,60000);
-    PERFORM aplicar_transicion_proceso(v_p,'cerrar',u_ac);
+    -- Suscripcion y legalizacion (rol Contractual): sin el contrato firmado no se remite; Compras ya no legaliza
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_designacion_administrador',u_ca),'no tiene el permiso');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_designacion_administrador',u_cn),'Faltan documentos requeridos');
+    v_tmp := pg_temp.cargar_documento(v_p,'CONTRATO_ORDEN_COMPRA_LEGALIZADA',u_cn);
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_documento(%s,%L,%s)',v_tmp,'registrar_contrato',u_ja),'no tiene el permiso');
+    PERFORM aplicar_transicion_documento(v_tmp,'registrar_contrato',u_cn);
+    -- aprobado no basta: el contrato debe estar Legalizado
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_designacion_administrador',u_cn),'Faltan documentos requeridos');
+    PERFORM aplicar_transicion_documento(v_tmp,'legalizar_contrato',u_cn);
+    -- la orden de compra (numero y fecha) es obligatoria para remitir (aunque el contrato ya este legalizado)
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_designacion_administrador',u_cn),'No existe una orden de compra');
+    PERFORM pg_temp.falla(format('INSERT INTO ordenes_compra (proceso_id,oferta_id,proveedor_id,numero,fecha_orden) VALUES (%s,%s,%s,%L,current_date)',v_p,v_of[3],v_prov[3],'  '),'ordenes_compra_numero_check');
+    INSERT INTO ordenes_compra (proceso_id,oferta_id,proveedor_id,numero,fecha_orden)
+        VALUES (v_p,v_of[3],v_prov[3],'OC-AILEP-2026-001',current_date) RETURNING id INTO v_oc;
+    PERFORM pg_temp.verifica((SELECT numero FROM ordenes_compra WHERE id = v_oc) = 'OC-AILEP-2026-001', 'se registra el numero y la fecha de la orden de compra');
+    PERFORM pg_temp.falla(format('INSERT INTO ordenes_compra (proceso_id,oferta_id,proveedor_id,numero,fecha_orden) VALUES (%s,%s,%s,%L,current_date)',v_p,v_of[3],v_prov[3],'OC-2'),'ordenes_compra_proceso_id_proveedor_id_key');
+    PERFORM aplicar_transicion_proceso(v_p,'remitir_designacion_administrador',u_cn);
     PERFORM pg_temp.verifica((SELECT em.codigo||'/'||ep.codigo FROM procesos p JOIN estados_macro em ON em.id=p.estado_macro_id
-        JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='FINALIZADO/CIERRE',
-        'flujo completo hasta FINALIZADO/CIERRE');
-    PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso WHERE proceso_id=v_p)=20,
-        'historial del proceso con 18 movimientos y el documento eliminado');
+        JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='CONTRACTUAL/ASIGNACION_ADMINISTRADOR',
+        'el contrato firmado se remite a la designacion del administrador');
+    -- Designacion (Jefe de Administradores): exige administrador asignado y el documento de designacion
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'asignar_administrador',u_cn),'no tiene el permiso');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'asignar_administrador',u_ja),'Faltan documentos requeridos');
+    v_tmp := pg_temp.cargar_documento(v_p,'DESIGNACION_ADMINISTRADOR',u_ja);
+    PERFORM aplicar_transicion_documento(v_tmp,'registrar_designacion',u_ja);
+    PERFORM aplicar_transicion_documento(v_tmp,'legalizar_designacion',u_ja);
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'asignar_administrador',u_ja),'no tiene responsable asignado');
+    INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
+        VALUES (v_p,u_ac,(SELECT id FROM roles WHERE codigo='ADMIN_CONTRATO'),f_con,u_ja);
+    PERFORM aplicar_transicion_proceso(v_p,'asignar_administrador',u_ja);
+    PERFORM pg_temp.verifica((SELECT em.codigo||'/'||ep.codigo FROM procesos p JOIN estados_macro em ON em.id=p.estado_macro_id
+        JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='EJECUCION_CONTRACTUAL/ADMINISTRACION_CONTRATO',
+        'designado el administrador el proceso pasa a la fase Ejecucion Contractual (Administracion de Contrato)');
+    UPDATE ordenes_compra SET administrador_nombre = 'Admin Contrato', administrador_user_id = u_ac WHERE id = v_oc;
+    -- Plan de entregas (Administrador de Contrato): al menos una entrega y los porcentajes suman 100
+    PERFORM pg_temp.verifica(fn_validar_proceso(v_p, '{"requiere_plan_entregas": true}') LIKE 'Debe registrar las entregas%', 'sin entregas no hay plan');
+    PERFORM pg_temp.falla(format('INSERT INTO entregas (proceso_id,orden_compra_id,numero_entrega,porcentaje,fecha_maxima) VALUES (%s,%s,9,0,current_date)',v_p,v_oc),'entregas_porcentaje_check');
+    PERFORM pg_temp.falla(format('INSERT INTO entregas (proceso_id,orden_compra_id,numero_entrega,porcentaje,fecha_maxima) VALUES (%s,%s,9,101,current_date)',v_p,v_oc),'entregas_porcentaje_check');
+    PERFORM pg_temp.falla(format('INSERT INTO entregas (proceso_id,orden_compra_id,numero_entrega,porcentaje) VALUES (%s,%s,9,50)',v_p,v_oc),'fecha_maxima');
+    -- la suma se verifica al final de la operacion (permite reemplazar el plan completo): aqui se difiere para cargarlo por partes
+    SET CONSTRAINTS trg_plan_entregas DEFERRED;
+    INSERT INTO entregas (proceso_id,orden_compra_id,numero_entrega,porcentaje,fecha_maxima,responsable_id)
+        VALUES (v_p,v_oc,1,60,current_date+10,u_ac) RETURNING id INTO v_ent;
+    PERFORM pg_temp.verifica(fn_validar_proceso(v_p, '{"requiere_plan_entregas": true}') LIKE 'Los porcentajes de las entregas deben sumar 100%', '60% no suma 100');
+    INSERT INTO entregas (proceso_id,orden_compra_id,numero_entrega,porcentaje,fecha_maxima,responsable_id)
+        VALUES (v_p,v_oc,2,40,current_date+20,u_ac);
+    PERFORM pg_temp.verifica(fn_validar_proceso(v_p, '{"requiere_plan_entregas": true}') IS NULL, '60% + 40% es un plan valido');
+    -- con la suma en 100 el disparador lo acepta; cambiar o quitar una entrega que rompa la suma se rechaza
+    SET CONSTRAINTS trg_plan_entregas IMMEDIATE;
+    PERFORM pg_temp.falla(format('UPDATE entregas SET porcentaje = 30 WHERE id = %s',v_ent),'deben sumar 100');
+    PERFORM pg_temp.falla(format('DELETE FROM entregas WHERE id = %s',v_ent),'deben sumar 100');
+    PERFORM pg_temp.verifica((SELECT fecha_entrega FROM entregas WHERE id = v_ent) IS NULL, 'la fecha real de entrega queda vacia hasta que se cumple');
+    UPDATE entregas SET fecha_entrega = current_date WHERE id = v_ent;
+    INSERT INTO entrega_items (proceso_id,entrega_id,proceso_item_id,cantidad) VALUES (v_p,v_ent,v_it1,60000);
+    -- Ejecucion contractual: actas provisionales (varias) y definitiva; solo el administrador asignado finaliza
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'finalizar_acta_definitiva',u_ja),'no tiene el permiso');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'finalizar_acta_definitiva',u_ac),'Faltan documentos requeridos');
+    FOR i IN 1..2 LOOP
+        v_tmp := pg_temp.cargar_documento(v_p,'ACTA_ENTREGA_RECEPCION_PROVISIONAL',u_ac);
+        PERFORM aplicar_transicion_documento(v_tmp,'registrar_ejecucion',u_ac);
+        PERFORM aplicar_transicion_documento(v_tmp,'legalizar_ejecucion',u_ac);
+    END LOOP;
+    PERFORM pg_temp.verifica((SELECT count(*) FROM documentos d JOIN tipos_documento t ON t.id=d.tipo_documento_id
+        WHERE d.proceso_id=v_p AND t.codigo='ACTA_ENTREGA_RECEPCION_PROVISIONAL')=2, 'puede haber varias actas provisionales');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'finalizar_acta_definitiva',u_ac),'Faltan documentos requeridos');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s,%L)',v_p,'terminar_contrato',u_ac,'   '),'exige un comentario');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s,%L)',v_p,'terminar_contrato',u_ac,'Incumplimiento'),'Faltan documentos requeridos');
+    v_tmp := pg_temp.cargar_documento(v_p,'ACTA_ENTREGA_RECEPCION_DEFINITIVA',u_ac);
+    PERFORM aplicar_transicion_documento(v_tmp,'registrar_ejecucion',u_ac);
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'finalizar_acta_definitiva',u_ac),'Faltan documentos requeridos');
+    PERFORM aplicar_transicion_documento(v_tmp,'legalizar_ejecucion',u_ac);
+    PERFORM aplicar_transicion_proceso(v_p,'finalizar_acta_definitiva',u_ac);
+    PERFORM pg_temp.verifica((SELECT em.codigo||'/'||ep.codigo FROM procesos p JOIN estados_macro em ON em.id=p.estado_macro_id
+        JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='FINALIZADO/FINALIZADO_ACTA_DEFINITIVA',
+        'flujo completo hasta FINALIZADO/Finalizado por Acta Entrega Recepcion Definitiva');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s,%L)',v_p,'terminar_contrato',u_ac,'Ya finalizado'),'no esta permitida');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso WHERE proceso_id=v_p)=21,
+        'historial del proceso con 19 movimientos y el documento eliminado');
     PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso h JOIN transiciones_proceso t ON t.id=h.transicion_id
         WHERE h.proceso_id=v_p AND t.codigo='eliminar_documento' AND h.comentario LIKE 'Documento eliminado:%Motivo: Se reemplaza')=1,
         'el documento eliminado queda en el historial del proceso');
 
     -- 9. Devolucion y reapertura (el analista decide segun el memorando)
-    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por)
-        VALUES (v_tp,'Proceso devuelto',v_mac,v_ini,u_ur) RETURNING id INTO v_p2;
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+        VALUES (v_tp,'Proceso devuelto',v_mac,v_ini,u_ur,(SELECT id FROM rondas_contratacion WHERE nombre='Ronda de pruebas')) RETURNING id INTO v_p2;
     -- "Otros documentos": solo quien los cargo puede eliminarlos (con "Subir documentos"); los de otro usuario, no
     v_tmp := pg_temp.cargar_documento(v_p2,'OTROS',u_ur);
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_documento(%s,%L,%s,%L)',v_tmp,'anular',u_ca,'No es mio'),'no tiene el permiso');
@@ -480,8 +551,8 @@ BEGIN
         'nuevo ciclo permite otra publicacion secuencia 1 con el mismo NC');
 
     -- devolucion que no autoriza reapertura: solo se puede cerrar
-    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por)
-        VALUES (v_tp,'Sin reapertura',v_mac,v_ini,u_ur) RETURNING id INTO v_p3;
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+        VALUES (v_tp,'Sin reapertura',v_mac,v_ini,u_ur,(SELECT id FROM rondas_contratacion WHERE nombre='Ronda de pruebas')) RETURNING id INTO v_p3;
     INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
         VALUES (v_p3,u_ca,(SELECT id FROM roles WHERE codigo='COMPRAS_ANALISTA'),f_pre,u_cj);
     INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
@@ -499,8 +570,8 @@ BEGIN
         'la unidad cierra sin reapertura con comentario y el analista no puede');
 
     -- la unidad reabre una devolucion que lo permite: nuevo ciclo
-    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por)
-        VALUES (v_tp,'Reapertura por la unidad',v_mac,v_ini,u_ur) RETURNING id INTO v_p4;
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+        VALUES (v_tp,'Reapertura por la unidad',v_mac,v_ini,u_ur,(SELECT id FROM rondas_contratacion WHERE nombre='Ronda de pruebas')) RETURNING id INTO v_p4;
     INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
         VALUES (v_p4,u_ur,(SELECT id FROM roles WHERE codigo='UNIDAD_REQUIRENTE'),f_pre,u_cj);
     PERFORM set_config('app.transicion_en_curso','procesos',true);
@@ -515,8 +586,8 @@ BEGIN
         'la unidad reabre: nuevo ciclo en Para Re-publicar');
 
     -- 10. Documentos requeridos configurables por transicion
-    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por)
-        VALUES (v_tp,'Con requisitos',v_mac,v_ini,u_ur) RETURNING id INTO v_p3;
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+        VALUES (v_tp,'Con requisitos',v_mac,v_ini,u_ur,(SELECT id FROM rondas_contratacion WHERE nombre='Ronda de pruebas')) RETURNING id INTO v_p3;
     INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
         VALUES (v_p3,u_ur,(SELECT id FROM roles WHERE codigo='UNIDAD_REQUIRENTE'),f_prep,u_cj);
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p3,'enviar_a_revision',u_ur),'Faltan documentos requeridos');
@@ -542,6 +613,74 @@ BEGIN
         AND (SELECT count(*) FROM v_documentos_aprobados)>=1
         AND (SELECT count(*) FROM v_ofertas_por_proveedor)=3,'vistas documentales y de proveedores operativas');
 END $prueba$;
+
+-- Rondas de contratacion y solicitud de publicacion compartida
+DO $ronda$
+DECLARE
+    u_ur bigint; v_ronda bigint; v_ronda2 bigint; v_tp bigint; v_tp2 bigint; v_mac bigint; v_ini bigint;
+    v_a bigint; v_b bigint; v_c bigint; v_sol bigint; i int;
+BEGIN
+    INSERT INTO users (name,email) VALUES ('Unidad Ronda','ronda@t.ec') RETURNING id INTO u_ur;
+    SELECT id INTO v_tp FROM tipos_proceso ORDER BY id LIMIT 1;
+    SELECT id INTO v_tp2 FROM tipos_proceso WHERE id <> v_tp ORDER BY id LIMIT 1;
+    SELECT id INTO v_mac FROM estados_macro WHERE codigo='PREPARATORIA';
+    SELECT id INTO v_ini FROM estados_proceso WHERE codigo='INICIO';
+
+    INSERT INTO rondas_contratacion (nombre,anio,descripcion,creada_por) VALUES ('Ronda 1',2026,'Convenio de prueba',u_ur) RETURNING id INTO v_ronda;
+    INSERT INTO rondas_contratacion (nombre,anio) VALUES ('Ronda 2',2026) RETURNING id INTO v_ronda2;
+    PERFORM pg_temp.falla($f$INSERT INTO rondas_contratacion (nombre,anio) VALUES ('Ronda 1',2026)$f$,'rondas_contratacion_anio_nombre_key');
+    PERFORM pg_temp.falla($f$INSERT INTO rondas_contratacion (nombre,anio) VALUES ('  ',2026)$f$,'rondas_contratacion_nombre_check');
+
+    -- tres procesos de la ronda 1 y uno de la ronda por defecto
+    FOR i IN 1..3 LOOP
+        INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+            VALUES (v_tp,'Proceso de ronda '||i,v_mac,v_ini,u_ur,v_ronda) RETURNING id INTO v_a;
+        IF i = 1 THEN v_b := v_a; ELSIF i = 2 THEN v_c := v_a; END IF;
+    END LOOP;
+    PERFORM pg_temp.verifica((SELECT count(*) FROM procesos WHERE ronda_id=v_ronda)=3,'los procesos se vinculan a una ronda');
+
+    INSERT INTO solicitudes_publicacion_ronda (ronda_id,tipo_proceso_id,numero_memorando,archivo_ruta,archivo_nombre,registrada_por)
+        VALUES (v_ronda,v_tp,'AIL-RONDA-001-M','rondas/1/x.pdf','memorando.pdf',u_ur) RETURNING id INTO v_sol;
+    INSERT INTO solicitud_ronda_detalle (solicitud_id,numero_publicacion,horas) VALUES (v_sol,1,48);
+    PERFORM pg_temp.falla(format('INSERT INTO solicitud_ronda_detalle (solicitud_id,numero_publicacion,horas) VALUES (%s,2,30)',v_sol),'solicitud_ronda_detalle_horas_check');
+
+    -- solo procesos Legalizados
+    PERFORM pg_temp.falla(format('INSERT INTO solicitud_ronda_procesos (solicitud_id,proceso_id) VALUES (%s,%s)',v_sol,v_b),'debe estar Legalizado');
+    PERFORM set_config('app.transicion_en_curso','procesos',true);
+    UPDATE procesos SET estado_proceso_id=(SELECT id FROM estados_proceso WHERE codigo='LEGALIZADO') WHERE id IN (v_b,v_c);
+    PERFORM set_config('app.transicion_en_curso','',true);
+    INSERT INTO solicitud_ronda_procesos (solicitud_id,proceso_id) VALUES (v_sol,v_b);
+    PERFORM pg_temp.verifica((SELECT count(*) FROM solicitud_ronda_procesos WHERE solicitud_id=v_sol)=1,'un proceso Legalizado entra a la solicitud de la ronda');
+
+    -- con el memorando registrado la ronda se cierra para ese tipo de proceso (no se crean mas procesos del tipo en la ronda)
+    PERFORM pg_temp.falla(format('INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id) VALUES (%s,''Tardio'',%s,%s,%s,%s)',v_tp,v_mac,v_ini,u_ur,v_ronda),'ya tiene el memorando de solicitud de publicacion');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM procesos WHERE ronda_id=v_ronda)=3,'no se creo el proceso tardio');
+
+    -- un proceso pertenece a una sola solicitud
+    PERFORM pg_temp.falla(format('INSERT INTO solicitud_ronda_procesos (solicitud_id,proceso_id) VALUES (%s,%s)',v_sol,v_b),'solicitud_ronda_procesos_proceso_id_key');
+    -- misma ronda y mismo tipo
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id) VALUES (v_tp,'De otra ronda',v_mac,v_ini,u_ur,(SELECT id FROM rondas_contratacion WHERE nombre='Ronda de pruebas')) RETURNING id INTO v_a;
+    PERFORM set_config('app.transicion_en_curso','procesos',true);
+    UPDATE procesos SET estado_proceso_id=(SELECT id FROM estados_proceso WHERE codigo='LEGALIZADO') WHERE id=v_a;
+    PERFORM set_config('app.transicion_en_curso','',true);
+    PERFORM pg_temp.falla(format('INSERT INTO solicitud_ronda_procesos (solicitud_id,proceso_id) VALUES (%s,%s)',v_sol,v_a),'no pertenece a la ronda de la solicitud');
+    IF v_tp2 IS NOT NULL THEN
+        UPDATE procesos SET ronda_id=v_ronda, tipo_proceso_id=v_tp2 WHERE id=v_a;
+        PERFORM pg_temp.falla(format('INSERT INTO solicitud_ronda_procesos (solicitud_id,proceso_id) VALUES (%s,%s)',v_sol,v_a),'no es del tipo de proceso de la solicitud');
+    END IF;
+
+    -- la ronda de un proceso ya incluido no cambia
+    PERFORM pg_temp.falla(format('UPDATE procesos SET ronda_id=%s WHERE id=%s',v_ronda2,v_b),'La ronda del proceso no puede cambiarse');
+    UPDATE procesos SET ronda_id=v_ronda2 WHERE id=v_c;
+    PERFORM pg_temp.verifica((SELECT ronda_id FROM procesos WHERE id=v_c)=v_ronda2,'la ronda de un proceso que aun no esta en una solicitud si puede cambiar');
+
+    -- permisos
+    PERFORM pg_temp.verifica((SELECT count(*) FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE r.codigo='COMPRAS_JEFE' AND p.codigo LIKE 'rondas.%')=4
+        AND EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id WHERE r.codigo='UNIDAD_REQUIRENTE' AND p.codigo='rondas.ver')
+        AND NOT EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id WHERE r.codigo='UNIDAD_REQUIRENTE' AND p.codigo IN ('rondas.crear','rondas.registrar_memorando')),
+        'el jefe de Compras administra rondas y registra su memorando; la unidad solo las ve');
+END $ronda$;
 
 -- Consulta de todas las vistas (falla si alguna esta mal definida)
 DO $$

@@ -98,6 +98,9 @@ class ServicioExpedientePublicacion
         private readonly ServicioOferta $ofertas,
     ) {}
 
+    /** Estados en los que el Administrador de Contrato asignado puede generar el expediente. */
+    public const ESTADOS_ADMINISTRADOR = ['ADMINISTRACION_CONTRATO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'];
+
     /**
      * Compras (con los documentos fijos a la vista) o la unidad requirente cuando el proceso ya esta Legalizado
      * (su zip lleva solo los documentos del proceso, sin los fijos).
@@ -114,11 +117,28 @@ class ServicioExpedientePublicacion
                 && $proceso->asignaciones()->where('user_id', $usuario->id)->where('activo', true)->exists();
         }
 
+        // El Administrador de Contrato asignado exporta el expediente completo durante la ejecucion y despues
+        if ($usuario->tieneRol('ADMIN_CONTRATO') && ! $usuario->tieneRol('COMPRAS_JEFE') && ! $usuario->tieneRol('COMPRAS_ANALISTA')) {
+            return $this->esAdministradorConExpediente($proceso, $usuario);
+        }
+
         return $usuario->activo
             && $usuario->tieneRol('UNIDAD_REQUIRENTE')
             && $usuario->tienePermiso('expedientes.descargar')
             && $this->documentos->puedeVerProceso($proceso, $usuario)
             && $proceso->estadoProceso?->codigo === 'LEGALIZADO';
+    }
+
+    /** Administrador de Contrato asignado al proceso, en un estado de la ejecucion contractual o posterior. */
+    private function esAdministradorConExpediente(Proceso $proceso, User $usuario): bool
+    {
+        return $usuario->activo
+            && $usuario->tieneRol('ADMIN_CONTRATO')
+            && $usuario->tienePermiso('expedientes.descargar')
+            && in_array($proceso->estadoProceso?->codigo, self::ESTADOS_ADMINISTRADOR, true)
+            && $this->documentos->puedeVerProceso($proceso, $usuario)
+            && $proceso->asignaciones()->where('user_id', $usuario->id)->where('activo', true)
+                ->whereHas('rol', fn ($q) => $q->where('codigo', 'ADMIN_CONTRATO'))->exists();
     }
 
     /**
@@ -131,7 +151,10 @@ class ServicioExpedientePublicacion
     {
         $items = collect();
         // con las ofertas en el expediente, la Necesidad finalizada de cada publicacion ya va dentro de ellas
-        $conOfertas = $usuario === null ? $this->tieneOfertas($proceso) : $this->ofertas->puedeDescargarTodas($proceso, $usuario);
+        // el expediente es completo para quien lo genera: el Administrador de Contrato asignado lleva tambien las ofertas y los fijos
+        $completo = $usuario !== null && $this->esAdministradorConExpediente($proceso, $usuario);
+        $conOfertas = $usuario === null ? $this->tieneOfertas($proceso)
+            : ($completo ? $proceso->publicaciones()->whereNotNull('ofertas_registradas_en')->exists() : $this->ofertas->puedeDescargarTodas($proceso, $usuario));
         $conPublicacion = $proceso->publicaciones()->exists();
 
         $docs = Documento::query()
@@ -163,7 +186,7 @@ class ServicioExpedientePublicacion
         }
 
         // los documentos fijos son solo para Compras (sin usuario se listan todos): van en la raiz de la Fase Preparatoria
-        $fijos = $usuario === null || $this->fijos->puedeVer($proceso, $usuario) ? $this->fijos->disponibles($proceso) : collect();
+        $fijos = $usuario === null || $completo || $this->fijos->puedeVer($proceso, $usuario) ? $this->fijos->disponibles($proceso) : collect();
         foreach ($fijos as $fijo) {
             $items->push($this->opcion("fijo_{$fijo->id}", $fijo->nombre.($fijo->es_plantilla ? ' (se completa con los datos del proceso)' : ''), self::FASE_PREPARATORIA, null, 'FIJO'));
         }

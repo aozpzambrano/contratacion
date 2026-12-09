@@ -123,7 +123,7 @@ class ServicioCheckList
     {
         $valores = $this->valores($proceso, $usuario);
 
-        // la leyenda de la unidad no registrada va en cursiva para que se note que hay que completarla
+        // la leyenda de la unidad no registrada va en cursiva y resaltada en amarillo para que se note que hay que completarla
         $cursivas = $valores['unidad_requirente'] === self::LEYENDA_UNIDAD ? ['unidad_requirente'] : [];
         $ruta = $this->plantilla->rellenar(resource_path(self::PLANTILLA), $valores, $cursivas);
         try {

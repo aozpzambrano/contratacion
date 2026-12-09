@@ -9,9 +9,12 @@ use App\Models\TransicionProceso;
 use App\Models\User;
 use App\Services\ServicioActaProformas;
 use App\Services\ServicioCheckList;
+use App\Services\ServicioContrato;
 use App\Services\ServicioDevolucionSinOfertas;
 use App\Services\ServicioDocumento;
 use App\Services\ServicioDocumentoFijo;
+use App\Services\ServicioEjecucion;
+use App\Services\ServicioEntregas;
 use App\Services\ServicioLegalizacion;
 use App\Services\ServicioOferta;
 use App\Services\ServicioPublicacion;
@@ -26,6 +29,7 @@ use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\CheckboxList;
+use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\FileUpload;
@@ -62,6 +66,7 @@ class ViewProceso extends ViewRecord
         $usuario = auth()->user();
         $proceso = $this->getRecord();
         $acciones = [];
+        $finalizaciones = []; // acciones finales de la ejecucion contractual, al final de la fila
         $devoluciones = []; // "Devolver a la unidad requirente" va al final de la fila para no pulsarlo por error
 
         // Transiciones del flujo disponibles para este usuario en el estado actual
@@ -137,6 +142,35 @@ class ViewProceso extends ViewRecord
                 continue;
             }
 
+            // Fase Contractual: cada paso carga su PDF en el propio formulario
+            if ($transicion->codigo === ServicioContrato::TRANSICION_LEGALIZAR) {
+                $acciones[] = $this->accionLegalizarContrato($proceso, $usuario);
+
+                continue;
+            }
+            if ($transicion->codigo === ServicioContrato::TRANSICION_DESIGNAR) {
+                $acciones[] = $this->accionDesignarAdministrador($proceso, $usuario);
+
+                continue;
+            }
+
+            // Ejecucion contractual: el administrador finaliza con el acta definitiva o termina el contrato (formularios propios)
+            // (solo despues de registrar las entregas del contrato)
+            if ($transicion->codigo === ServicioEjecucion::TRANSICION_ACTA_DEFINITIVA) {
+                if (app(ServicioEjecucion::class)->puedeFinalizar($proceso, $usuario)) {
+                    $finalizaciones[] = $this->accionFinalizarConActaDefinitiva($proceso, $usuario);
+                }
+
+                continue;
+            }
+            if ($transicion->codigo === ServicioEjecucion::TRANSICION_TERMINAR) {
+                if (app(ServicioEjecucion::class)->puedeTerminar($proceso, $usuario)) {
+                    $finalizaciones[] = $this->accionTerminarContrato($proceso, $usuario);
+                }
+
+                continue;
+            }
+
             // La Comision Tecnica remite su informe (formulario propio)
             if (in_array($transicion->codigo, ServicioInformeComision::TRANSICIONES, true)) {
                 continue;
@@ -173,6 +207,21 @@ class ViewProceso extends ViewRecord
             }
         }
 
+        // El Administrador de Contrato asignado primero registra las entregas del contrato; sin ellas no se habilita lo demas
+        $entregas = app(ServicioEntregas::class);
+        if ($entregas->puedeRegistrarPlan($proceso, $usuario)) {
+            $acciones[] = $this->accionRegistrarEntregas($proceso, $usuario, $entregas->tienePlan($proceso));
+        }
+        if ($entregas->puedeRegistrarFechaReal($proceso, $usuario)) {
+            $acciones[] = $this->accionFechaRealEntrega($proceso, $usuario);
+        }
+
+        // ...y luego los documentos de su gestion (actas provisionales, entregas, pagos...)
+        if (app(ServicioEjecucion::class)->puedeRegistrar($proceso, $usuario)) {
+            $acciones[] = $this->accionRegistrarDocumentoEjecucion($proceso, $usuario);
+        }
+        array_push($acciones, ...$finalizaciones);
+
         // Compras genera el codigo antes de publicar
         if ($servicio->puedeGenerarCodigo($proceso, $usuario)) {
             $acciones[] = Action::make('generar_codigo')
@@ -200,6 +249,14 @@ class ViewProceso extends ViewRecord
                     $this->ejecutar(fn () => $servicio->asignarAnalista(
                         $proceso, User::findOrFail($data['analista_id']), $usuario
                     ), 'Analista asignado');
+
+                    // Legalizado sin memorando de la ronda: aun no pasa a Para publicar ni recibe su numero
+                    $actual = $proceso->fresh(['estadoProceso']);
+                    if ($actual->estadoProceso?->codigo === 'LEGALIZADO' && $actual->solicitudRemitida() === null && $servicio->tieneAsignacionDesdeEstado($actual, 'COMPRAS_ANALISTA')) {
+                        Notification::make()->title('El proceso aún no pasa a publicación')
+                            ->body('Compras todavía no registra el memorando de solicitud de publicación de la ronda. Cuando se registre, el proceso pasará a «Para publicar» y recibirá su número automáticamente.')
+                            ->warning()->send();
+                    }
                 });
         }
 
@@ -535,32 +592,37 @@ class ViewProceso extends ViewRecord
         // Al reabrir, el formulario empieza por el Memorando y despues pide los documentos (incluido el Distributivo)
         $bloqueDocumentos = $campos;
         $campos = [];
-        $campos[] = $pdf('memorando', 'Memorando de solicitud de publicación (PDF)');
-        $campos[] = TextInput::make('numero_memorando')
-            ->label('Número del memorando')
-            ->helperText('Ingresar como consta en el Memorando')
-            ->maxLength(60)
-            ->required();
-        $campos[] = Select::make('numero_publicaciones')
-            ->label('Número de publicaciones solicitadas')
-            ->helperText('Cada publicación puede durar un tiempo distinto. Se indica en horas, en múltiplos de 24: 24 horas = 1 día, 48 horas = 2 días')
-            ->options(array_combine(range(1, ServicioLegalizacion::MAX_PUBLICACIONES), range(1, ServicioLegalizacion::MAX_PUBLICACIONES)))
-            ->default(1)
-            ->live()
-            ->required();
-        for ($n = 1; $n <= ServicioLegalizacion::MAX_PUBLICACIONES; $n++) {
-            $campos[] = TextInput::make("horas_{$n}")
-                ->label("Publicación {$n}: duración")
-                ->numeric()->integer()
-                ->minValue(24)->maxValue(ServicioLegalizacion::MAX_HORAS)->step(24)
-                ->rule(fn () => function (string $atributo, $valor, \Closure $fallar) {
-                    if ($valor !== null && $valor !== '' && (int) $valor % 24 !== 0) {
-                        $fallar('Las horas deben ser 24 o un múltiplo de 24.');
-                    }
-                })
-                ->suffix('horas')
-                ->visible(fn (Get $get) => (int) $get('numero_publicaciones') >= $n)
-                ->required(fn (Get $get) => (int) $get('numero_publicaciones') >= $n);
+        // Primera remision (Para legalizar): la unidad NO carga el memorando, su numero ni las publicaciones: los registra el
+        // Jefe de Compras una sola vez por ronda y tipo. Reapertura y re-publicacion siguen siendo individuales.
+        $primeraRemision = ! $reapertura && $proceso->estadoProceso?->codigo === 'PARA_LEGALIZAR';
+        if (! $primeraRemision) {
+            $campos[] = $pdf('memorando', 'Memorando de solicitud de publicación (PDF)');
+            $campos[] = TextInput::make('numero_memorando')
+                ->label('Número del memorando')
+                ->helperText('Ingresar como consta en el Memorando')
+                ->maxLength(60)
+                ->required();
+            $campos[] = Select::make('numero_publicaciones')
+                ->label('Número de publicaciones solicitadas')
+                ->helperText('Cada publicación puede durar un tiempo distinto. Se indica en horas, en múltiplos de 24: 24 horas = 1 día, 48 horas = 2 días')
+                ->options(array_combine(range(1, ServicioLegalizacion::MAX_PUBLICACIONES), range(1, ServicioLegalizacion::MAX_PUBLICACIONES)))
+                ->default(1)
+                ->live()
+                ->required();
+            for ($n = 1; $n <= ServicioLegalizacion::MAX_PUBLICACIONES; $n++) {
+                $campos[] = TextInput::make("horas_{$n}")
+                    ->label("Publicación {$n}: duración")
+                    ->numeric()->integer()
+                    ->minValue(24)->maxValue(ServicioLegalizacion::MAX_HORAS)->step(24)
+                    ->rule(fn () => function (string $atributo, $valor, \Closure $fallar) {
+                        if ($valor !== null && $valor !== '' && (int) $valor % 24 !== 0) {
+                            $fallar('Las horas deben ser 24 o un múltiplo de 24.');
+                        }
+                    })
+                    ->suffix('horas')
+                    ->visible(fn (Get $get) => (int) $get('numero_publicaciones') >= $n)
+                    ->required(fn (Get $get) => (int) $get('numero_publicaciones') >= $n);
+            }
         }
 
         $campos = $reapertura ? array_merge([$campoPersonal], $campos, $bloqueDocumentos) : array_merge($bloqueDocumentos, [$campoPersonal], $campos);
@@ -575,7 +637,7 @@ class ViewProceso extends ViewRecord
             ->modalSubmitActionLabel($reapertura ? 'Reabrir' : 'Remitir')
             ->modalWidth('3xl')
             ->schema($campos)
-            ->action(function (array $data) use ($proceso, $usuario, $pendientes, $adicionales, $reapertura) {
+            ->action(function (array $data) use ($proceso, $usuario, $pendientes, $adicionales, $reapertura, $primeraRemision) {
                 $archivo = fn (string $campo): array => [$this->rutaSubida($data[$campo]), $this->rutaSubida($data['nombre_'.$campo] ?? $data[$campo])];
 
                 $legalizados = [];
@@ -598,12 +660,15 @@ class ViewProceso extends ViewRecord
                 $personal = $archivo('personal_designacion');
 
                 $horas = [];
-                for ($n = 1; $n <= (int) $data['numero_publicaciones']; $n++) {
+                for ($n = 1; $n <= (int) ($data['numero_publicaciones'] ?? 0); $n++) {
                     $horas[] = $data["horas_{$n}"] ?? null;
                 }
+                // primera remision: sin memorando (lo registra el Jefe de Compras por ronda)
+                $memorando = $primeraRemision ? ['', ''] : $archivo('memorando');
+                $numeroMemorando = $primeraRemision ? '' : (string) $data['numero_memorando'];
 
                 $this->ejecutar(fn () => app(ServicioLegalizacion::class)->remitir(
-                    $proceso, $usuario, $legalizados, $archivo('memorando'), (string) $data['numero_memorando'], $horas, $extras, $distributivos, $personal
+                    $proceso, $usuario, $legalizados, $memorando, $numeroMemorando, $horas, $extras, $distributivos, $personal
                 ), $reapertura ? 'Proceso reabierto: nuevo ciclo remitido a Compras' : 'Documentos legalizados remitidos a Compras');
             });
     }
@@ -786,6 +851,264 @@ class ViewProceso extends ViewRecord
                 }
 
                 $this->ejecutar(fn () => app(ServicioRemisionCertificaciones::class)->remitir($proceso, $usuario, $archivos), 'Certificaciones remitidas');
+            });
+    }
+
+    /**
+     * Administrador de Contrato: registra (o corrige) las entregas del contrato. Indica cuantas son; con una sola es el 100 %.
+     * Con varias, cada una lleva su porcentaje (suman 100) y su fecha maxima de entrega.
+     */
+    private function accionRegistrarEntregas(Proceso $proceso, User $usuario, bool $hayPlan): Action
+    {
+        $servicio = app(ServicioEntregas::class);
+
+        return Action::make('registrar_entregas')
+            ->label($hayPlan ? 'Modificar entregas' : 'Registrar entregas')
+            ->icon('heroicon-o-truck')
+            ->color($hayPlan ? 'gray' : 'warning')
+            ->modalHeading($hayPlan ? 'Modificar las entregas del contrato' : 'Registrar las entregas del contrato')
+            ->modalDescription('Indique cuántas entregas son. Con una sola entrega es el 100 %; con varias, registre el porcentaje y la fecha máxima de cada una (los porcentajes deben sumar 100 %).'
+                .($hayPlan ? '' : ' Mientras no se registren no se habilitan los demás botones de la gestión del contrato.'))
+            ->modalSubmitActionLabel('Guardar entregas')
+            ->modalWidth('2xl')
+            ->fillForm(fn () => $servicio->datosFormulario($proceso))
+            ->schema([
+                Select::make('cantidad')
+                    ->label('Número de entregas')
+                    ->options(array_combine(range(1, ServicioEntregas::MAX_ENTREGAS), range(1, ServicioEntregas::MAX_ENTREGAS)))
+                    ->required()
+                    ->live()
+                    ->afterStateUpdated(function ($state, Get $get, Set $set) {
+                        $n = max(1, min(ServicioEntregas::MAX_ENTREGAS, (int) $state));
+                        $actuales = array_values((array) ($get('entregas') ?? []));
+                        $filas = [];
+                        for ($i = 0; $i < $n; $i++) {
+                            $filas[] = $actuales[$i] ?? ['porcentaje' => null, 'fecha_maxima' => null];
+                        }
+                        // una sola entrega: es el 100 %
+                        if ($n === 1) {
+                            $filas[0]['porcentaje'] = 100;
+                        }
+                        $set('entregas', $filas);
+                    }),
+                Repeater::make('entregas')
+                    ->label('Entregas')
+                    ->schema([
+                        TextInput::make('porcentaje')
+                            ->label('Porcentaje')
+                            ->numeric()
+                            ->suffix('%')
+                            ->minValue(0.01)
+                            ->maxValue(100)
+                            ->required(),
+                        DatePicker::make('fecha_maxima')
+                            ->label('Fecha máxima de entrega')
+                            ->native()
+                            ->required(),
+                    ])
+                    ->columns(2)
+                    ->addable(false)
+                    ->deletable(false)
+                    ->reorderable(false)
+                    ->minItems(1),
+            ])
+            ->action(function (array $data) use ($servicio, $proceso, $usuario) {
+                $this->ejecutar(fn () => $servicio->guardarPlan($proceso, $usuario, (array) ($data['entregas'] ?? [])), 'Entregas registradas');
+            });
+    }
+
+    /** Administrador de Contrato: registra la fecha real en que se cumplio una entrega. */
+    private function accionFechaRealEntrega(Proceso $proceso, User $usuario): Action
+    {
+        $servicio = app(ServicioEntregas::class);
+
+        return Action::make('registrar_fecha_entrega')
+            ->label('Registrar entrega realizada')
+            ->icon('heroicon-o-check-circle')
+            ->color('gray')
+            ->modalHeading('Registrar la fecha real de una entrega')
+            ->modalDescription('Elija la entrega y la fecha en que se cumplió. No puede ser posterior a hoy.')
+            ->modalSubmitActionLabel('Registrar')
+            ->schema([
+                Select::make('entrega_id')
+                    ->label('Entrega')
+                    ->options(fn () => $servicio->opcionesEntregas($proceso))
+                    ->required(),
+                DatePicker::make('fecha_entrega')
+                    ->label('Fecha real de entrega')
+                    ->native()
+                    ->required(),
+            ])
+            ->action(function (array $data) use ($servicio, $proceso, $usuario) {
+                $this->ejecutar(fn () => $servicio->registrarFechaReal($proceso, $usuario, (int) ($data['entrega_id'] ?? 0), isset($data['fecha_entrega']) ? (string) $data['fecha_entrega'] : null), 'Fecha de entrega registrada');
+            });
+    }
+
+    /** Administrador de Contrato: registra PDF legalizados de su gestion (acta provisional, entrega, solicitud de pago u otro). */
+    private function accionRegistrarDocumentoEjecucion(Proceso $proceso, User $usuario): Action
+    {
+        $servicio = app(ServicioEjecucion::class);
+
+        return Action::make('registrar_documento_ejecucion')
+            ->label('Registrar documento de la gestión')
+            ->icon('heroicon-o-document-plus')
+            ->modalHeading('Registrar documento de la gestión del contrato')
+            ->modalDescription('Cargue documentos PDF legalizados. Las actas provisionales pueden ser una o varias; el acta definitiva o la terminación se registran con «Finalizar» o «Terminar contrato».')
+            ->modalSubmitActionLabel('Registrar')
+            ->schema([
+                Select::make('tipo_id')
+                    ->label('Tipo de documento')
+                    ->options(fn () => $servicio->tiposRegistrables())
+                    ->required(),
+                TextInput::make('titulo')
+                    ->label('Título (opcional)')
+                    ->maxLength(200),
+                FileUpload::make('archivos')
+                    ->label('Documentos (PDF legalizados; puede adjuntar varios)')
+                    ->disk(ServicioDocumento::DISCO)
+                    ->directory('temporal')
+                    ->visibility('private')
+                    ->acceptedFileTypes(['application/pdf'])
+                    ->multiple()
+                    ->storeFileNamesIn('nombre_archivos')
+                    ->required(),
+            ])
+            ->action(function (array $data) use ($servicio, $proceso, $usuario) {
+                $archivos = $this->archivosConNombre((array) ($data['archivos'] ?? []), (array) ($data['nombre_archivos'] ?? []));
+                $this->ejecutar(function () use ($servicio, $proceso, $usuario, $data, $archivos) {
+                    $servicio->registrar($proceso, $usuario, (int) ($data['tipo_id'] ?? 0), $data['titulo'] ?? null, $archivos);
+                }, 'Documentos registrados');
+            });
+    }
+
+    /** Administrador de Contrato: finaliza el contrato con el Acta Entrega Recepcion Definitiva. */
+    private function accionFinalizarConActaDefinitiva(Proceso $proceso, User $usuario): Action
+    {
+        return Action::make('transicion_finalizar_acta_definitiva')
+            ->label('Finalizar con Acta Definitiva')
+            ->color('success')
+            ->icon('heroicon-o-check-badge')
+            ->modalHeading('Finalizar con el Acta Entrega Recepción Definitiva')
+            ->modalDescription('Cargue el acta definitiva legalizada (PDF). El proceso quedará «Finalizado por Acta Entrega Recepción Definitiva» y ya no se podrá modificar.')
+            ->modalSubmitActionLabel('Finalizar')
+            ->schema([
+                FileUpload::make('acta')
+                    ->label('Acta Entrega Recepción Definitiva legalizada (PDF)')
+                    ->disk(ServicioDocumento::DISCO)
+                    ->directory('temporal')
+                    ->visibility('private')
+                    ->acceptedFileTypes(['application/pdf'])
+                    ->storeFileNamesIn('nombre_acta')
+                    ->required(),
+            ])
+            ->action(function (array $data) use ($proceso, $usuario) {
+                $archivo = $this->archivosConNombre((array) ($data['acta'] ?? []), (array) ($data['nombre_acta'] ?? []))[0] ?? ['', ''];
+                $this->ejecutar(fn () => app(ServicioEjecucion::class)->finalizarConActaDefinitiva($proceso, $usuario, $archivo), 'Contrato finalizado por Acta Entrega Recepción Definitiva');
+            });
+    }
+
+    /** Administrador de Contrato: termina el contrato con el motivo (texto libre) y el documento de terminacion. */
+    private function accionTerminarContrato(Proceso $proceso, User $usuario): Action
+    {
+        return Action::make('transicion_terminar_contrato')
+            ->label('Terminar contrato')
+            ->color('danger')
+            ->icon('heroicon-o-x-circle')
+            ->modalHeading('Terminar el contrato')
+            ->modalDescription('Indique el motivo y cargue el documento de terminación legalizado (PDF). El proceso quedará «Contrato terminado» y ya no se podrá modificar.')
+            ->modalSubmitActionLabel('Terminar contrato')
+            ->schema([
+                Textarea::make('motivo')
+                    ->label('Motivo de la terminación')
+                    ->required()
+                    ->maxLength(2000),
+                FileUpload::make('documento')
+                    ->label('Documento de terminación legalizado (PDF)')
+                    ->disk(ServicioDocumento::DISCO)
+                    ->directory('temporal')
+                    ->visibility('private')
+                    ->acceptedFileTypes(['application/pdf'])
+                    ->storeFileNamesIn('nombre_documento')
+                    ->required(),
+            ])
+            ->action(function (array $data) use ($proceso, $usuario) {
+                $archivo = $this->archivosConNombre((array) ($data['documento'] ?? []), (array) ($data['nombre_documento'] ?? []))[0] ?? ['', ''];
+                $this->ejecutar(fn () => app(ServicioEjecucion::class)->terminar($proceso, $usuario, (string) ($data['motivo'] ?? ''), $archivo), 'Contrato terminado');
+            });
+    }
+
+    /** Rol Contractual: carga el contrato u orden de compra legalizada y remite al Jefe de Administradores. */
+    private function accionLegalizarContrato(Proceso $proceso, User $usuario): Action
+    {
+        return Action::make('transicion_remitir_designacion_administrador')
+            ->label('Suscribir y legalizar contrato')
+            ->icon('heroicon-o-paper-airplane')
+            ->modalHeading('Suscribir y legalizar el contrato / orden de compra')
+            ->modalDescription('Cargue el contrato u orden de compra legalizada (PDF) y registre el número y la fecha de la orden de compra. El proceso pasará al Jefe de Administradores de Contrato.')
+            ->modalSubmitActionLabel('Remitir')
+            ->schema([
+                FileUpload::make('contrato')
+                    ->label('Contrato u orden de compra legalizada (PDF)')
+                    ->disk(ServicioDocumento::DISCO)
+                    ->directory('temporal')
+                    ->visibility('private')
+                    ->acceptedFileTypes(['application/pdf'])
+                    ->storeFileNamesIn('nombre_contrato')
+                    ->required(),
+                TextInput::make('numero_orden_compra')
+                    ->label('Número de la orden de compra')
+                    ->maxLength(60)
+                    ->default($proceso->ordenCompra?->numero)
+                    ->required(),
+                DatePicker::make('fecha_orden_compra')
+                    ->label('Fecha de la orden de compra')
+                    ->native() // campo de fecha del navegador: se escribe o se elige, como en las fechas de publicacion
+                    ->maxDate(now(config('app.zona_usuario'))->toDateString())
+                    ->default($proceso->ordenCompra?->fecha_orden?->toDateString())
+                    ->required(),
+            ])
+            ->action(function (array $data) use ($proceso, $usuario) {
+                $archivo = $this->archivosConNombre((array) ($data['contrato'] ?? []), (array) ($data['nombre_contrato'] ?? []))[0] ?? ['', ''];
+                $this->ejecutar(fn () => app(ServicioContrato::class)->legalizar(
+                    $proceso, $usuario, $archivo,
+                    isset($data['numero_orden_compra']) ? (string) $data['numero_orden_compra'] : null,
+                    isset($data['fecha_orden_compra']) ? (string) $data['fecha_orden_compra'] : null,
+                ), 'Contrato legalizado y remitido para la designación del administrador');
+            });
+    }
+
+    /** Jefe de Administradores de Contrato: elige al administrador y carga la designacion. */
+    private function accionDesignarAdministrador(Proceso $proceso, User $usuario): Action
+    {
+        $servicio = app(ServicioContrato::class);
+
+        return Action::make('transicion_asignar_administrador')
+            ->label('Designar administrador de contrato')
+            ->icon('heroicon-o-user-plus')
+            ->modalHeading('Designar al Administrador de Contrato')
+            ->modalDescription('Elija al administrador y cargue el documento de designación (PDF). Solo él verá este proceso.')
+            ->modalSubmitActionLabel('Designar')
+            ->schema([
+                Select::make('administrador_id')
+                    ->label('Administrador de Contrato')
+                    ->options(fn () => $servicio->administradoresConCarga())
+                    ->searchable()
+                    ->required(),
+                FileUpload::make('designacion')
+                    ->label('Designación del administrador (PDF)')
+                    ->disk(ServicioDocumento::DISCO)
+                    ->directory('temporal')
+                    ->visibility('private')
+                    ->acceptedFileTypes(['application/pdf'])
+                    ->storeFileNamesIn('nombre_designacion')
+                    ->required(),
+            ])
+            ->action(function (array $data) use ($servicio, $proceso, $usuario) {
+                $archivo = $this->archivosConNombre((array) ($data['designacion'] ?? []), (array) ($data['nombre_designacion'] ?? []))[0] ?? ['', ''];
+                $this->ejecutar(function () use ($servicio, $proceso, $usuario, $data, $archivo) {
+                    $administrador = User::find($data['administrador_id'] ?? null) ?? throw new DomainException('Seleccione al administrador.');
+                    $servicio->designar($proceso, $administrador, $usuario, $archivo);
+                }, 'Administrador designado: el proceso pasa a Administración de Contrato');
             });
     }
 

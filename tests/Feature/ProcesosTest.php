@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Filament\Resources\Procesos\Pages\CreateProceso;
 use App\Models\EstadoProceso;
 use App\Models\Proceso;
+use App\Models\Ronda;
 use App\Models\TipoProceso;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -26,6 +27,7 @@ class ProcesosTest extends TestCase
         Livewire::test(CreateProceso::class)
             ->fillForm([
                 'tipo_proceso_id' => TipoProceso::value('id'),
+                'ronda_id' => Ronda::create(['nombre' => 'Ronda '.uniqid(), 'anio' => 2026])->id,
                 'objeto_contratacion' => 'Adquisicion de medicamentos',
                 'items' => [['cum' => '12345-1', 'cantidad' => 10, 'descripcion' => 'Paracetamol 500 mg']],
             ])
@@ -89,6 +91,7 @@ class ProcesosTest extends TestCase
         Livewire::test(CreateProceso::class)
             ->fillForm([
                 'tipo_proceso_id' => TipoProceso::value('id'),
+                'ronda_id' => Ronda::create(['nombre' => 'Ronda '.uniqid(), 'anio' => 2026])->id,
                 'objeto_contratacion' => 'Proceso a enviar',
                 'items' => [['cum' => '1', 'cantidad' => 1, 'descripcion' => 'x']],
             ])

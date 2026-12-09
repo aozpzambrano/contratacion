@@ -126,6 +126,24 @@ class ProveedoresTest extends TestCase
         $this->assertTrue($b->fresh()?->trashed() ?? Proveedor::withTrashed()->find($b->id)->trashed());
     }
 
+    public function test_la_busqueda_del_proveedor_a_fusionar_funciona_y_excluye_al_actual(): void
+    {
+        $jefe = User::factory()->conRoles('COMPRAS_JEFE')->create();
+        $a = $this->proveedor('1790000000001', 'Farma Uno S.A.');
+        $b = $this->proveedor('1790000000011', 'Farma Uno SA');
+        $this->actingAs($jefe);
+
+        Livewire::test(EditProveedor::class, ['record' => $b->getRouteKey()])
+            ->mountAction('fusionar')
+            ->call('callSchemaComponentMethod', 'mountedActionSchema0.otro_id', 'getSearchResultsForJs', ['1790000000'])
+            ->assertHasNoErrors()
+            ->assertOk();
+
+        // El selector no ofrece el propio proveedor
+        $this->assertArrayNotHasKey($b->id, collect((new ServicioProveedor())->buscar('Farma'))->except($b->id)->all());
+        $this->assertArrayHasKey($a->id, collect((new ServicioProveedor())->buscar('Farma'))->except($b->id)->all());
+    }
+
     public function test_solo_quien_gestiona_proveedores_puede_fusionar(): void
     {
         $analista = User::factory()->conRoles('COMPRAS_ANALISTA')->create();

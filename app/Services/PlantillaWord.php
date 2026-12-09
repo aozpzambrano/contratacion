@@ -50,7 +50,7 @@ class PlantillaWord
      * Copia la plantilla a un archivo temporal con los marcadores reemplazados y devuelve su ruta.
      *
      * @param  array<string, string>  $valores  nombre del marcador => valor
-     * @param  array<int, string>  $cursivas  marcadores cuyo valor se escribe en cursiva (el marcador debe estar en un fragmento propio)
+     * @param  array<int, string>  $cursivas  marcadores cuyo valor se escribe en cursiva y resaltado en amarillo (el marcador debe estar en un fragmento propio)
      */
     public function rellenar(string $rutaDocx, array $valores, array $cursivas = []): string
     {
@@ -81,18 +81,25 @@ class PlantillaWord
         return $destino;
     }
 
-    /** Pone en cursiva el fragmento de texto que contiene exactamente cada marcador indicado. */
+    /** Escribe en cursiva y con resaltado amarillo el fragmento de texto que contiene exactamente cada marcador indicado. */
     private function enCursiva(string $xml, array $marcadores): string
     {
         foreach ($marcadores as $marcador) {
             $texto = '(<w:t(?: [^>]*)?>\{\{\s*'.preg_quote($marcador, '#').'\s*\}\}</w:t>)';
             $xml = preg_replace_callback('#<w:rPr>((?:(?!</w:rPr>).)*)</w:rPr>'.$texto.'#s', function ($m) {
-                $props = str_contains($m[1], '<w:i/>') ? $m[1]
-                    : (str_contains($m[1], '<w:sz ') ? preg_replace('#<w:sz #', '<w:i/><w:iCs/><w:sz ', $m[1], 1) : $m[1].'<w:i/><w:iCs/>');
+                $props = $m[1];
+                if (! str_contains($props, '<w:i/>')) {
+                    $props = str_contains($props, '<w:sz ') ? preg_replace('#<w:sz #', '<w:i/><w:iCs/><w:sz ', $props, 1) : $props.'<w:i/><w:iCs/>';
+                }
+                if (! str_contains($props, '<w:highlight')) {
+                    // en el esquema de Word el resaltado va despues del tamano de letra
+                    $props = preg_match('#<w:szCs [^>]*/>#', $props) ? preg_replace('#(<w:szCs [^>]*/>)#', '$1<w:highlight w:val="yellow"/>', $props, 1)
+                        : (preg_match('#<w:sz [^>]*/>#', $props) ? preg_replace('#(<w:sz [^>]*/>)#', '$1<w:highlight w:val="yellow"/>', $props, 1) : $props.'<w:highlight w:val="yellow"/>');
+                }
 
                 return '<w:rPr>'.$props.'</w:rPr>'.$m[2];
             }, $xml) ?? $xml;
-            $xml = preg_replace('#(<w:r(?: [^>]*)?>)'.$texto.'#', '$1<w:rPr><w:i/><w:iCs/></w:rPr>$2', $xml) ?? $xml;
+            $xml = preg_replace('#(<w:r(?: [^>]*)?>)'.$texto.'#', '$1<w:rPr><w:i/><w:iCs/><w:highlight w:val="yellow"/></w:rPr>$2', $xml) ?? $xml;
         }
 
         return $xml;

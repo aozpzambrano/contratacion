@@ -1,0 +1,420 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Pages\VistaGerente;
+use App\Filament\Resources\Procesos\Pages\ListProcesos;
+use App\Filament\Widgets\CargaYTiemposWidget;
+use App\Filament\Widgets\MisProcesosWidget;
+use App\Models\Proceso;
+use App\Models\User;
+use App\Services\ServicioEscritorio;
+use App\Services\ServicioGerente;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Livewire\Livewire;
+use Tests\Feature\Concerns\CreaProcesos;
+use Tests\TestCase;
+
+/** Carga por analista, procesos detenidos, tiempos por etapa (16c) y Vista del Gerente (16d). */
+class DashboardTest extends TestCase
+{
+    use CreaProcesos;
+    use RefreshDatabase;
+
+    private User $jefe;
+
+    private User $analista;
+
+    private User $unidad;
+
+    private User $gerente;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->jefe = User::factory()->conRoles('COMPRAS_JEFE')->create();
+        $this->analista = User::factory()->conRoles('COMPRAS_ANALISTA')->create(['name' => 'Ana Analista']);
+        $this->unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+        $this->gerente = User::factory()->conRoles('CONSULTA')->create();
+    }
+
+    private function enEstado(string $descripcion, string $estado): Proceso
+    {
+        $p = $this->proceso($this->unidad, $descripcion);
+        $this->moverA($p, $estado);
+
+        return $p->fresh();
+    }
+
+    private function moverA(Proceso $p, string $estado): void
+    {
+        DB::select("select set_config('app.transicion_en_curso', 'procesos', false)");
+        DB::table('procesos')->where('id', $p->id)->update([
+            'estado_proceso_id' => DB::table('estados_proceso')->where('codigo', $estado)->value('id'),
+        ]);
+        DB::select("select set_config('app.transicion_en_curso', '', false)");
+    }
+
+    /** Proceso con oferta seleccionada, orden de compra e items adjudicados. */
+    private function conOrden(string $objeto, string $numero, string $fecha, string $estado = 'ADMINISTRACION_CONTRATO'): Proceso
+    {
+        $p = $this->proceso($this->unidad, $objeto);
+        [$oferta, $proveedor] = $this->ofertaSeleccionada($p);
+
+        foreach ([[1, 'CUM-1', 10, '2.5000'], [2, 'CUM-2', 4, '10.0000']] as [$linea, $cum, $cantidad, $precio]) {
+            $item = DB::table('proceso_items')->insertGetId([
+                'proceso_id' => $p->id, 'numero_linea' => $linea, 'cum' => $cum, 'descripcion' => 'Item '.$cum, 'cantidad' => $cantidad,
+            ]);
+            DB::table('oferta_items')->insert([
+                'proceso_id' => $p->id, 'oferta_id' => $oferta, 'proceso_item_id' => $item, 'precio_unitario' => $precio,
+            ]);
+        }
+
+        DB::table('ordenes_compra')->insert([
+            'proceso_id' => $p->id, 'oferta_id' => $oferta, 'proveedor_id' => $proveedor,
+            'numero' => $numero, 'fecha_orden' => $fecha, 'administrador_nombre' => 'Adm. Contrato',
+        ]);
+        $this->moverA($p, $estado);
+
+        return $p->fresh();
+    }
+
+    // ---- 16c ----
+
+    public function test_la_carga_por_analista_cuenta_los_procesos_en_curso_asignados(): void
+    {
+        $a = $this->enEstado('A', 'EN_REVISION');
+        $b = $this->enEstado('B', 'PUBLICADO');
+        $fin = $this->enEstado('Finalizado', 'TERMINADO');
+        $sin = $this->enEstado('Sin analista', 'EN_REVISION');
+        foreach ([$a, $b, $fin] as $p) {
+            $this->asignar($p, $this->analista, 'COMPRAS_ANALISTA', $this->jefe);
+        }
+
+        $carga = app(ServicioEscritorio::class)->cargaPorAnalista($this->jefe);
+
+        $this->assertCount(1, $carga);
+        $this->assertSame('Ana Analista', $carga[0]['analista']);
+        $this->assertSame(2, $carga[0]['total']);   // el finalizado no cuenta
+        $this->assertSame(0, $carga[0]['detenidos']);
+
+        // Dentro de 20 dias ambos estarian detenidos (mas de 10 dias)
+        $futuro = app(ServicioEscritorio::class)->cargaPorAnalista($this->jefe, 10, now()->addDays(20));
+        $this->assertSame(2, $futuro[0]['detenidos']);
+    }
+
+    public function test_los_detenidos_son_los_que_superan_los_dias_y_no_incluyen_inicio_ni_finalizados(): void
+    {
+        $this->enEstado('Reciente', 'EN_REVISION');
+        $this->enEstado('Inicio', 'INICIO');
+        $this->enEstado('Terminado', 'TERMINADO');
+        $servicio = app(ServicioEscritorio::class);
+
+        $this->assertSame([], $servicio->detenidos($this->jefe));
+
+        $detenidos = $servicio->detenidos($this->jefe, 10, 15, now()->addDays(20));
+        $this->assertCount(1, $detenidos);
+        $this->assertSame('Reciente', $detenidos[0]['objeto']);
+        $this->assertGreaterThanOrEqual(19, $detenidos[0]['dias']);
+        $this->assertNull($detenidos[0]['analista']);
+    }
+
+    public function test_los_tiempos_por_etapa_devuelven_todas_las_etapas(): void
+    {
+        $this->enEstado('A', 'EN_REVISION');
+
+        $tiempos = app(ServicioEscritorio::class)->tiemposPorEtapa($this->jefe);
+
+        $this->assertSame(array_keys(ServicioEscritorio::ETAPAS), array_keys($tiempos));
+        foreach ($tiempos as $t) {
+            $this->assertArrayHasKey('promedio', $t);
+            $this->assertArrayHasKey('periodos', $t);
+        }
+    }
+
+    public function test_el_widget_de_carga_solo_lo_ve_quien_asigna_analistas(): void
+    {
+        $this->enEstado('A', 'EN_REVISION');
+
+        $this->actingAs($this->jefe);
+        $this->get('/admin')->assertOk()->assertSee('Carga de trabajo y tiempos');
+        Livewire::test(CargaYTiemposWidget::class)->assertOk()->call('cambiarDias', 30)->assertSet('dias', 30)
+            ->call('cambiarDias', 7)->assertSet('dias', 30);
+
+        $this->actingAs($this->analista);
+        $this->get('/admin')->assertOk()->assertDontSee('Carga de trabajo y tiempos');
+    }
+
+    // ---- 16d ----
+
+    public function test_la_vista_del_gerente_muestra_la_orden_con_items_y_total(): void
+    {
+        $p = $this->conOrden('Medicamentos del gerente', 'OC-001', '2026-03-10');
+
+        $paginado = app(ServicioGerente::class)->procesos($this->gerente, []);
+
+        $this->assertCount(1, $paginado);
+        $f = $paginado->first();
+        $this->assertSame($p->id, (int) $f->id);
+        $this->assertSame('OC-001', $f->numero_orden);
+        $this->assertSame('Adm. Contrato', $f->administrador);
+        $this->assertEqualsWithDelta(65.0, (float) $f->total, 0.001);   // 10 x 2.5 + 4 x 10
+        $this->assertCount(2, $f->items);
+        $this->assertSame('CUM-1', $f->items[0]->cum);
+        $this->assertEqualsWithDelta(25.0, (float) $f->items[0]->total, 0.001);
+    }
+
+    public function test_los_filtros_y_las_cifras_de_la_vista_del_gerente(): void
+    {
+        $this->conOrden('Proceso 2026', 'OC-A', '2026-03-10');
+        $this->conOrden('Proceso 2025', 'OC-B', '2025-05-02', 'TERMINADO');
+        $s = app(ServicioGerente::class);
+
+        $this->assertSame(2, $s->cifras($this->gerente, [])['procesos']);
+        $this->assertEqualsWithDelta(130.0, $s->cifras($this->gerente, [])['monto'], 0.001);
+        $this->assertSame(2, $s->cifras($this->gerente, [])['proveedores']);
+
+        $this->assertSame(1, $s->cifras($this->gerente, ['anio' => 2025])['procesos']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['texto' => 'OC-A'])['procesos']);
+        $estado = DB::table('estados_proceso')->where('codigo', 'TERMINADO')->value('id');
+        $this->assertSame(1, $s->cifras($this->gerente, ['estado' => $estado])['procesos']);
+        $this->assertSame(0, $s->cifras($this->gerente, ['texto' => 'no existe'])['procesos']);
+    }
+
+    public function test_solo_ve_la_vista_del_gerente_quien_ve_todos_los_procesos(): void
+    {
+        $this->conOrden('Proceso', 'OC-1', '2026-03-10');
+
+        $this->actingAs($this->gerente);
+        $this->get(VistaGerente::getUrl())->assertOk()->assertSee('Vista del Gerente');
+        Livewire::test(VistaGerente::class)->assertOk()->assertSee('OC-1')->assertSee('CUM-1');
+
+        $this->actingAs($this->analista);
+        $this->get(VistaGerente::getUrl())->assertForbidden();
+    }
+
+    public function test_la_exportacion_trae_una_fila_por_item(): void
+    {
+        $this->conOrden('Proceso exportado', 'OC-9', '2026-03-10');
+
+        $filas = app(ServicioGerente::class)->filasExportacion($this->gerente, []);
+
+        $this->assertCount(3, $filas);   // encabezado + 2 items
+        $this->assertSame('Objeto de la contratación', $filas[0][0]);
+        $this->assertSame('OC-9', $filas[1][3]);
+        $this->assertSame('CUM-2', $filas[2][2]);
+        $this->assertSame('40.00', $filas[2][9]);
+    }
+
+    public function test_el_boton_exportar_descarga_un_csv(): void
+    {
+        $this->conOrden('Proceso exportado', 'OC-9', '2026-03-10');
+        $this->actingAs($this->gerente);
+
+        Livewire::test(VistaGerente::class)->callAction('exportar')->assertFileDownloaded();
+    }
+
+    // ---- 16e: tarjetas por rol ----
+
+    private function asignarA(Proceso $p, User $usuario, string $rol): void
+    {
+        $this->asignar($p, $usuario, $rol, $this->jefe);
+    }
+
+    public function test_las_tarjetas_del_analista_son_las_de_su_rol(): void
+    {
+        $t = app(ServicioEscritorio::class)->tarjetasPara($this->analista);
+
+        $this->assertSame(['por_revision', 'para_publicar', 'publicados_ofertas', 'en_designacion', 'aprobados', 'generacion_expediente'], array_keys($t['actuar']));
+        $this->assertSame(['comision_tecnica'], array_keys($t['seguimiento']));
+    }
+
+    public function test_las_tarjetas_de_la_unidad_incluyen_corregir_y_legalizar(): void
+    {
+        $t = app(ServicioEscritorio::class)->tarjetasPara($this->unidad);
+
+        $this->assertSame(['por_corregir', 'para_legalizar', 'para_certificaciones'], array_keys($t['actuar']));
+        $this->assertSame(['en_revision_compras', 'por_publicar', 'publicados', 'en_comision'], array_keys($t['seguimiento']));
+        $this->assertSame(['actuar' => [], 'seguimiento' => []], app(ServicioEscritorio::class)->tarjetasPara($this->gerente));
+    }
+
+    public function test_el_analista_cuenta_solo_sus_procesos_asignados(): void
+    {
+        $mio = $this->enEstado('Mio en revision', 'EN_REVISION');
+        $this->asignarA($mio, $this->analista, 'COMPRAS_ANALISTA');
+        $paraPublicar = $this->enEstado('Mio para publicar', 'PARA_PUBLICAR');
+        $this->asignarA($paraPublicar, $this->analista, 'COMPRAS_ANALISTA');
+        $this->enEstado('De otro', 'EN_REVISION');
+        $aprobado = $this->enEstado('Mio aprobado', 'APROBADO');
+        $this->asignarA($aprobado, $this->analista, 'COMPRAS_ANALISTA');
+        $comision = $this->enEstado('Mio en comision', 'EN_COMISION');
+        $this->asignarA($comision, $this->analista, 'COMPRAS_ANALISTA');
+
+        $s = app(ServicioEscritorio::class);
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['por_revision'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['para_publicar'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['comision_tecnica'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['aprobados'][1]));
+        $this->assertSame(0, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['publicados_ofertas'][1]));
+
+        foreach ([['Mio publicado', 'PUBLICADO'], ['Mio en designacion', 'EN_DESIGNACION_COMISION'], ['Mio con expediente', 'GENERACION_EXPEDIENTE']] as [$nombre, $estado]) {
+            $this->asignarA($this->enEstado($nombre, $estado), $this->analista, 'COMPRAS_ANALISTA');
+        }
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['publicados_ofertas'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['en_designacion'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['generacion_expediente'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->analista, ServicioEscritorio::TARJETAS['comision_tecnica'][1]));
+    }
+
+    public function test_la_unidad_cuenta_solo_los_procesos_que_creo(): void
+    {
+        $this->enEstado('Corregir', 'EN_CORRECCION');
+        $this->enEstado('Devuelto', 'PARA_REVISION');
+        $this->enEstado('Legalizado', 'LEGALIZADO');
+        $this->enEstado('Publicado', 'PUBLICADO');
+        $this->enEstado('Certificar', 'PARA_CERTIFICACIONES');
+        $otra = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+
+        $s = app(ServicioEscritorio::class);
+        $this->assertSame(2, $s->contarEnEstados($this->unidad, ServicioEscritorio::TARJETAS['por_corregir'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->unidad, ServicioEscritorio::TARJETAS['por_publicar'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->unidad, ServicioEscritorio::TARJETAS['publicados'][1]));
+        $this->assertSame(1, $s->contarEnEstados($this->unidad, ServicioEscritorio::TARJETAS['para_certificaciones'][1]));
+        $this->assertSame(0, $s->contarEnEstados($otra, ServicioEscritorio::TARJETAS['por_corregir'][1]));
+    }
+
+    public function test_las_tarjetas_se_muestran_en_el_escritorio_y_enlazan_a_la_lista_filtrada(): void
+    {
+        $corregir = $this->enEstado('Corregir', 'EN_CORRECCION');
+        $publicado = $this->enEstado('Publicado', 'PUBLICADO');
+
+        $this->actingAs($this->unidad);
+        $this->get('/admin')->assertOk()->assertSee('Para actuar')->assertSee('Por corregir')->assertSee('En seguimiento');
+        Livewire::test(MisProcesosWidget::class)->assertOk()->assertSee('Para legalizar o re-publicar');
+
+        Livewire::withQueryParams(['tab' => 'por_corregir'])->test(ListProcesos::class)
+            ->assertCanSeeTableRecords([$corregir])->assertCanNotSeeTableRecords([$publicado]);
+
+        $this->actingAs($this->gerente);
+        $this->get('/admin')->assertOk()->assertDontSee('Para actuar');
+    }
+
+    // ---- 16f: Vista del Gerente, procesos en tramite ----
+
+    public function test_el_gerente_ve_los_procesos_en_tramite_sin_orden_de_compra(): void
+    {
+        $conOrden = $this->conOrden('Con orden', 'OC-1', '2026-03-10');
+        $tramite = $this->enEstado('En comision sin orden', 'EN_COMISION');
+        DB::table('proceso_items')->insert(['proceso_id' => $tramite->id, 'numero_linea' => 1, 'cum' => 'CUM-T', 'descripcion' => 'Item T', 'cantidad' => 7]);
+        $this->enEstado('Inicio no cuenta', 'INICIO');
+        $this->enEstado('Terminado no cuenta', 'TERMINADO');
+        $s = app(ServicioGerente::class);
+
+        $pagina = $s->procesos($this->gerente, ['modo' => 'tramite']);
+
+        $this->assertCount(1, $pagina);
+        $f = $pagina->first();
+        $this->assertSame($tramite->id, (int) $f->id);
+        $this->assertSame('CUM-T', $f->items[0]->cum);
+        $this->assertNull($f->proveedor);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'tramite'])['procesos']);
+        $this->assertSame(0, $s->cifras($this->gerente, ['modo' => 'tramite'])['con_proveedor']);
+
+        // el de orden de compra sigue en su modo
+        $this->assertSame($conOrden->id, (int) $s->procesos($this->gerente, [])->first()->id);
+    }
+
+    public function test_en_tramite_muestra_el_proveedor_ya_seleccionado_y_exporta_por_item(): void
+    {
+        $p = $this->enEstado('Seleccionado', 'PARA_CERTIFICACIONES');
+        $this->ofertaSeleccionada($p);
+        DB::table('proceso_items')->insert(['proceso_id' => $p->id, 'numero_linea' => 1, 'cum' => 'CUM-S', 'descripcion' => 'Item S', 'cantidad' => 3]);
+        $s = app(ServicioGerente::class);
+
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'tramite'])['con_proveedor']);
+        $this->assertStringStartsWith('Proveedor adjudicado', $s->procesos($this->gerente, ['modo' => 'tramite'])->first()->proveedor);
+
+        $filas = $s->filasExportacion($this->gerente, ['modo' => 'tramite']);
+        $this->assertCount(2, $filas);
+        $this->assertSame('CUM-S', $filas[1][2]);
+        $this->assertSame(3, (int) $filas[1][3]);
+    }
+
+    public function test_la_pagina_cambia_entre_con_orden_y_en_tramite(): void
+    {
+        $this->conOrden('Con orden', 'OC-77', '2026-03-10');
+        $this->enEstado('Objeto en tramite', 'EN_COMISION');
+        $this->actingAs($this->gerente);
+
+        Livewire::test(VistaGerente::class)->assertSee('OC-77')->assertDontSee('Objeto en tramite')
+            ->call('cambiarModo', 'tramite')->assertSet('modo', 'tramite')
+            ->assertSee('Objeto en tramite')->assertDontSee('OC-77')
+            ->callAction('exportar')->assertFileDownloaded();
+    }
+
+    // ---- 16j: tarjetas de la fase contractual ----
+
+    public function test_las_tarjetas_de_contractual_jefe_y_administrador_de_contrato(): void
+    {
+        $s = app(ServicioEscritorio::class);
+        $contractual = User::factory()->conRoles('CONTRACTUAL')->create();
+        $jefeAdmin = User::factory()->conRoles('JEFE_ADMIN_CONTRATO')->create();
+        $admin = User::factory()->conRoles('ADMIN_CONTRATO')->create();
+
+        $t = $s->tarjetasPara($contractual);
+        $this->assertSame(['por_suscribir'], array_keys($t['actuar']));
+        $this->assertSame(['por_designar', 'en_administracion', 'finalizados'], array_keys($t['seguimiento']));
+
+        $t = $s->tarjetasPara($jefeAdmin);
+        $this->assertSame(['por_designar'], array_keys($t['actuar']));
+        $this->assertSame(['por_suscribir', 'en_administracion', 'finalizados'], array_keys($t['seguimiento']));
+
+        $t = $s->tarjetasPara($admin);
+        $this->assertSame(['en_administracion'], array_keys($t['actuar']));
+        $this->assertSame(['finalizados'], array_keys($t['seguimiento']));
+    }
+
+    public function test_los_conteos_de_la_fase_contractual_respetan_la_visibilidad(): void
+    {
+        $s = app(ServicioEscritorio::class);
+        $contractual = User::factory()->conRoles('CONTRACTUAL')->create();
+        $jefeAdmin = User::factory()->conRoles('JEFE_ADMIN_CONTRATO')->create();
+        $admin = User::factory()->conRoles('ADMIN_CONTRATO')->create();
+
+        $this->enEstado('Por suscribir', 'GENERACION_ORDEN_COMPRA');
+        $this->enEstado('Por designar', 'ASIGNACION_ADMINISTRADOR');
+        $mio = $this->enEstado('Mio en administracion', 'ADMINISTRACION_CONTRATO');
+        $this->asignarA($mio, $admin, 'ADMIN_CONTRATO');
+        $this->enEstado('Otro en administracion', 'ADMINISTRACION_CONTRATO');
+        $this->enEstado('Terminado', 'TERMINADO');
+        $this->asignarA($this->enEstado('Mio finalizado', 'FINALIZADO_ACTA_DEFINITIVA'), $admin, 'ADMIN_CONTRATO');
+
+        $e = fn (string $clave) => ServicioEscritorio::TARJETAS[$clave][1];
+
+        $this->assertSame(1, $s->contarEnEstados($contractual, $e('por_suscribir')));
+        $this->assertSame(1, $s->contarEnEstados($contractual, $e('por_designar')));
+        $this->assertSame(2, $s->contarEnEstados($contractual, $e('en_administracion')));
+        $this->assertSame(2, $s->contarEnEstados($contractual, $e('finalizados')));
+
+        $this->assertSame(1, $s->contarEnEstados($jefeAdmin, $e('por_designar')));
+        $this->assertSame(2, $s->contarEnEstados($jefeAdmin, $e('en_administracion')));
+
+        // El administrador de contrato solo cuenta los procesos que tiene asignados
+        $this->assertSame(1, $s->contarEnEstados($admin, $e('en_administracion')));
+        $this->assertSame(1, $s->contarEnEstados($admin, $e('finalizados')));
+        $this->assertSame(0, $s->contarEnEstados($admin, $e('por_designar')));
+    }
+
+    public function test_las_tarjetas_contractuales_se_ven_en_el_escritorio_y_en_las_pestanas_de_la_lista(): void
+    {
+        $admin = User::factory()->conRoles('ADMIN_CONTRATO')->create();
+        $mio = $this->enEstado('Mio en administracion', 'ADMINISTRACION_CONTRATO');
+        $this->asignarA($mio, $admin, 'ADMIN_CONTRATO');
+        $this->actingAs($admin);
+
+        $this->get('/admin')->assertOk()->assertSee('Para actuar')->assertSee('En administración de contrato')->assertSee('Finalizados');
+        $this->assertSame(['todos', 'en_administracion', 'finalizados'], array_keys(Livewire::test(ListProcesos::class)->instance()->getTabs()));
+        Livewire::withQueryParams(['tab' => 'en_administracion'])->test(ListProcesos::class)->assertCanSeeTableRecords([$mio]);
+    }
+}
