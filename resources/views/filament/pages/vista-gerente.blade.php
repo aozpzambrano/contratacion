@@ -2,7 +2,7 @@
     {{-- Selector: con orden de compra / en trámite (sin orden) --}}
     <div style="display:flex; flex-wrap:wrap; gap:0.5rem;">
         <x-filament::button type="button" :color="$modo === 'orden' ? 'primary' : 'gray'" wire:click="cambiarModo('orden')">Con orden de compra</x-filament::button>
-        <x-filament::button type="button" :color="$modo === 'tramite' ? 'primary' : 'gray'" wire:click="cambiarModo('tramite')">En trámite (sin orden de compra)</x-filament::button>
+        <x-filament::button type="button" :color="$modo === 'tramite' ? 'primary' : 'gray'" wire:click="cambiarModo('tramite')">En trámite y devueltos (sin orden de compra)</x-filament::button>
     </div>
 
     {{-- Cifras globales (de los procesos filtrados) --}}
@@ -13,6 +13,10 @@
                 <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['procesos'] }}</div>
             </x-filament::section>
             <x-filament::section>
+                <div style="font-size:0.85rem; opacity:0.7;">Ítems</div>
+                <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['items'] }}</div>
+            </x-filament::section>
+            <x-filament::section>
                 <div style="font-size:0.85rem; opacity:0.7;">Con proveedor ya seleccionado</div>
                 <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['con_proveedor'] }}</div>
             </x-filament::section>
@@ -20,6 +24,10 @@
             <x-filament::section>
                 <div style="font-size:0.85rem; opacity:0.7;">Procesos con orden de compra</div>
                 <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['procesos'] }}</div>
+            </x-filament::section>
+            <x-filament::section>
+                <div style="font-size:0.85rem; opacity:0.7;">Ítems</div>
+                <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['items'] }}</div>
             </x-filament::section>
             <x-filament::section>
                 <div style="font-size:0.85rem; opacity:0.7;">Proveedores</div>
@@ -42,6 +50,18 @@
                 <x-filament::input.select wire:model.live="tipo">
                     <option value="">Todos los tipos</option>
                     @foreach ($opciones['tipos'] as $id => $nombre) <option value="{{ $id }}">{{ $nombre }}</option> @endforeach
+                </x-filament::input.select>
+            </x-filament::input.wrapper>
+            <x-filament::input.wrapper>
+                <x-filament::input.select wire:model.live="categoria">
+                    <option value="">Medicamentos y dispositivos</option>
+                    @foreach ($opciones['categorias'] as $codigo => $nombre) <option value="{{ $codigo }}">{{ $nombre }}</option> @endforeach
+                </x-filament::input.select>
+            </x-filament::input.wrapper>
+            <x-filament::input.wrapper>
+                <x-filament::input.select wire:model.live="ronda">
+                    <option value="">Todas las rondas</option>
+                    @foreach ($opciones['rondas'] as $id => $nombre) <option value="{{ $id }}">{{ $nombre }}</option> @endforeach
                 </x-filament::input.select>
             </x-filament::input.wrapper>
             <x-filament::input.wrapper>
@@ -115,5 +135,7 @@
         <x-filament::section><div style="opacity:0.7;">{{ $modo === 'tramite' ? 'No hay procesos en trámite para los filtros indicados.' : 'No hay procesos con orden de compra para los filtros indicados.' }}</div></x-filament::section>
     @endforelse
 
-    <div>{{ $procesos->links() }}</div>
+    @if ($procesos->hasPages())
+        <x-filament::pagination :paginator="$procesos" />
+    @endif
 </x-filament-panels::page>

@@ -91,6 +91,8 @@ class ProcesoInfolist
                             ->visible(fn ($record) => $record->ordenCompra !== null),
                         TextEntry::make('ordenCompra.fecha_orden')->label('Fecha de la orden de compra')->date('d/m/Y')
                             ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('categoria_producto')->label('Medicamentos / Dispositivos (BES)')->badge()
+                            ->formatStateUsing(fn ($state) => \App\Models\Proceso::CATEGORIAS_LARGO[$state] ?? $state)->placeholder('-'),
                         TextEntry::make('codigo_cpc')->label('Código CPC')->placeholder('-'),
                         TextEntry::make('creador.name')->label('Creado por'),
                         TextEntry::make('objeto_contratacion')->label('Objeto de contratación')->columnSpanFull(),

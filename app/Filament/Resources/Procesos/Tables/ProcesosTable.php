@@ -19,6 +19,8 @@ class ProcesosTable
                 TextColumn::make('id')->label('N.º')->sortable(),
                 TextColumn::make('codigo')->label('Código')->searchable()->placeholder('Sin asignar'),
                 TextColumn::make('objeto_contratacion')->label('Objeto de contratación')->limit(60)->searchable()->wrap(),
+                TextColumn::make('categoria_producto')->label('Categoría')->badge()
+                    ->formatStateUsing(fn ($state) => \App\Models\Proceso::CATEGORIAS[$state] ?? $state)->placeholder('-')->toggleable(),
                 TextColumn::make('estadoMacro.nombre')->label('Fase')->badge(),
                 TextColumn::make('estadoProceso.nombre')->label('Estado')->badge(),
                 TextColumn::make('ronda.nombre')->label('Ronda')->placeholder('-')->toggleable(),
@@ -28,6 +30,8 @@ class ProcesosTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
+                SelectFilter::make('categoria_producto')->label('Medicamentos / Dispositivos (BES)')
+                    ->options(\App\Models\Proceso::CATEGORIAS),
                 SelectFilter::make('estado_macro_id')->label('Fase')
                     ->options(fn () => EstadoMacro::orderBy('orden')->pluck('nombre', 'id')->all()),
                 SelectFilter::make('estado_proceso_id')->label('Estado')

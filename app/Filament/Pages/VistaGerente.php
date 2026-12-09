@@ -7,16 +7,16 @@ use Filament\Actions\Action;
 use Filament\Pages\Page;
 use Livewire\WithPagination;
 
-/** Vista del Gerente (rol Consulta y los que ven todos los procesos): solo lectura, con filtros y exportacion. */
+/** Tablero Compras Estratégicas (antes Reporte Gerencial y Vista del Gerente) (rol Consulta y los que ven todos los procesos): solo lectura, con filtros y exportacion. */
 class VistaGerente extends Page
 {
     use WithPagination;
 
-    protected static ?string $slug = 'vista-gerente';
+    protected static ?string $slug = 'tablero-compras-estrategicas';
 
-    protected static ?string $title = 'Vista del Gerente';
+    protected static ?string $title = 'Tablero Compras Estratégicas';
 
-    protected static ?string $navigationLabel = 'Vista del Gerente';
+    protected static ?string $navigationLabel = 'Tablero Compras Estratégicas';
 
     protected static string|\BackedEnum|null $navigationIcon = 'heroicon-o-presentation-chart-bar';
 
@@ -26,6 +26,10 @@ class VistaGerente extends Page
     public string $modo = 'orden';
 
     public ?string $tipo = null;
+
+    public ?string $categoria = null;
+
+    public ?string $ronda = null;
 
     public ?string $estado = null;
 
@@ -54,13 +58,13 @@ class VistaGerente extends Page
 
     public function limpiar(): void
     {
-        $this->reset('tipo', 'estado', 'proveedor', 'anio', 'texto');
+        $this->reset('tipo', 'categoria', 'ronda', 'estado', 'proveedor', 'anio', 'texto');
         $this->resetPage();
     }
 
     private function filtros(): array
     {
-        return ['modo' => $this->modo, 'tipo' => $this->tipo, 'estado' => $this->estado, 'proveedor' => $this->proveedor, 'anio' => $this->anio, 'texto' => $this->texto];
+        return ['modo' => $this->modo, 'tipo' => $this->tipo, 'categoria' => $this->categoria, 'ronda' => $this->ronda, 'estado' => $this->estado, 'proveedor' => $this->proveedor, 'anio' => $this->anio, 'texto' => $this->texto];
     }
 
     protected function getHeaderActions(): array

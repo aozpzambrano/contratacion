@@ -21,7 +21,19 @@ class Proceso extends Model
      * solo cambian con las transiciones (aplicar_transicion_proceso) y un trigger lo impone.
      */
     protected $fillable = [
-        'tipo_proceso_id', 'objeto_contratacion', 'codigo_cpc', 'observacion', 'ronda_id',
+        'tipo_proceso_id', 'objeto_contratacion', 'codigo_cpc', 'categoria_producto', 'observacion', 'ronda_id',
+    ];
+
+    /** Categoria del producto (columna categoria_producto): codigo => nombre. */
+    public const CATEGORIAS = [
+        'MEDICAMENTO' => 'Medicamentos',
+        'BES' => 'Dispositivos (BES)',
+    ];
+
+    /** Nombre largo de cada categoria (formularios y fichas). */
+    public const CATEGORIAS_LARGO = [
+        'MEDICAMENTO' => 'Medicamentos',
+        'BES' => 'Bienes estratégicos de salud (Dispositivos)',
     ];
 
     /** Roles que ven todos los procesos. El resto ve solo los asignados (y la unidad requirente, los que creo). */

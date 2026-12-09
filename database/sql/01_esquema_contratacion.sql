@@ -285,6 +285,7 @@ CREATE TABLE procesos (
     tipo_proceso_id  bigint NOT NULL REFERENCES tipos_proceso(id),
     objeto_contratacion text NOT NULL,
     codigo_cpc       varchar(20),
+    categoria_producto varchar(20) CHECK (categoria_producto IN ('MEDICAMENTO', 'BES')),   -- Medicamentos o Bienes Estrategicos de Salud (Dispositivos)
     estado_macro_id  bigint NOT NULL REFERENCES estados_macro(id),
     estado_proceso_id bigint NOT NULL REFERENCES estados_proceso(id),
     ciclo            smallint NOT NULL DEFAULT 1 CHECK (ciclo >= 1),

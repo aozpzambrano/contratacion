@@ -904,9 +904,9 @@ Implementado en la sección 52 (rondas y memorando de solicitud de publicación 
 - **Tiempo por etapa:** promedio de días de los periodos ya cerrados del historial (entre un cambio de estado y el siguiente), agrupados con las mismas etapas del embudo; sin periodos cerrados se muestra «—».
 - **Pruebas:** `tests/Feature/DashboardTest.php`. No requiere cambios de BD.
 
-## 60. Vista del Gerente (Entrega 16d)
+## 60. Reporte Gerencial (Entrega 16d)
 
-- **Página** «Vista del Gerente» (`VistaGerente`, `ServicioGerente`), solo lectura, para los roles que ven todos los procesos (Consulta, Administrador, Jefe de Compras). Los demás reciben 403.
+- **Página** «Reporte Gerencial» (`VistaGerente`; antes «Vista del Gerente», `ServicioGerente`), solo lectura, para los roles que ven todos los procesos (Consulta, Administrador, Jefe de Compras). Los demás reciben 403.
 - **Contenido:** procesos que ya tienen orden de compra, una tarjeta por proceso: objeto de la contratación, número y fecha de la orden, proveedor, administrador de contrato, estado y total, con la tabla de items (CUM, descripción, cantidad, precio unitario, total).
 - **Precio y total:** precio unitario de la oferta de la orden (`oferta_items`) y total = cantidad × precio; el total del proceso es la suma de sus items.
 - **Cifras globales** (de lo filtrado): procesos, proveedores y monto total. **Filtros:** texto (objeto, código u orden), tipo, estado, proveedor y año de la orden.
@@ -925,10 +925,27 @@ Implementado en la sección 52 (rondas y memorando de solicitud de publicación 
 - Se definen en `ServicioEscritorio::TARJETAS` y `TARJETAS_POR_ROL`. Quien tiene varios roles ve la unión; si una tarjeta está en ambos grupos queda en «Para actuar». Los roles sin tarjetas (Consulta, etc.) no ven este widget ni pestañas en la lista.
 - **Pruebas:** `tests/Feature/DashboardTest.php`. No requiere cambios de BD.
 
-## 62. Vista del Gerente: procesos en trámite (Entrega 16f)
+## 62. Reporte Gerencial: procesos en trámite (Entrega 16f)
 
 - Selector **«Con orden de compra»** (anterior) y **«En trámite (sin orden de compra)»**.
 - **En trámite:** procesos en curso (ni Inicio ni finalizados) sin orden de compra. Cada tarjeta: objeto, código, estado, días en el estado, analista, proveedor seleccionado (si ya hay oferta seleccionada) y tabla de ítems con CUM, descripción y cantidad. **Sin precios ni totales**: antes de la adjudicación no existen.
 - Cifras: procesos en trámite y cuántos ya tienen proveedor seleccionado. Filtros: texto, tipo y estado (proveedor y año solo aplican a las órdenes). La exportación CSV tiene una fila por ítem con estado, días, analista y proveedor.
 - Los procesos cerrados sin adjudicar (Cierre) quedan fuera por ahora.
 - **Pruebas:** `tests/Feature/DashboardTest.php`. No requiere cambios de BD.
+
+## 63. Documentos y PDF de prueba (Entrega 17a)
+
+- **Comando** `php artisan prueba:documentos` (solo fuera de producción). Para cada proceso de la carga de prueba MED/BES (`observacion LIKE 'CARGA PRUEBA%'`) crea los documentos que corresponden a su estado, con un PDF por documento en el disco `documentos` (`procesos/{proceso}/documentos/{documento}/{uuid}.pdf`, con hash SHA-256 y tamaño reales). `--limpiar` elimina esos documentos, sus archivos y los PDF del disco.
+- **Coherencia con la máquina de estados:** cada documento nace en BORRADOR y avanza por las transiciones de `transiciones_documento`, dejando `historial_estados_documento`, revisiones, aprobaciones y legalizaciones (los tipos con revisión: Informe de necesidad y Especificaciones técnicas; el resto pasa por «registrar sin revisión» y «registrar legalizado»).
+- **Qué se carga por estado:** los procesos ya avanzados traen los documentos que exigieron las transiciones anteriores. El **primer** proceso de cada estado trae además los de la siguiente transición (listo para avanzar); los demás quedan incompletos para probar los mensajes de validación (p. ej. en «Para legalizar» uno de cada tres sin Distributivo).
+- **Idempotente:** un proceso que ya tiene documentos se omite. No toca los procesos 1–4 de la base original.
+- **Código:** `App\Support\CargaDocumentosPrueba` (sin dependencias de Laravel, recibe un PDO y la carpeta del disco), `App\Support\PdfSimple` (PDF mínimo sin librerías) y `App\Console\Commands\CargarDocumentosPrueba`. Pruebas: `tests/Unit/PdfSimpleTest.php`.
+- **Limitaciones:** no crea documentos de ejecución (entregas, solicitudes de pago) (los memorandos de ronda se crean desde 17b, §64); las observaciones de «En corrección» no tienen correcciones registradas (se resuelven desde la interfaz). Para borrar la carga completa: primero `php artisan prueba:documentos --limpiar` y después `03b_limpiar_carga_abastecimiento.sql`.
+
+## 64. Carga de prueba MED / BES en tres rondas (Entrega 17b)
+- **Categoría:** hoja `MED` del Excel → `procesos.categoria_producto = 'MEDICAMENTO'`; hoja `BES` → `'BES'` (Dispositivos). Requiere haber aplicado `2026_12_09_16p_categoria_producto.sql`.
+- **Reparto (≈33 % por ronda):** 69 procesos (47 MED, 22 BES). Ronda 1: 23 (16 MED + 7 BES); Ronda 2: 23 (15 + 8); Ronda 3: 23 (16 + 7). La carga crea la «Ronda 3» de 2026 si no existe.
+- **Reglas por ronda:** Rondas 1 y 3 → todos los procesos están desde «Para publicar» en adelante (nunca en revisión, corrección u otros estados previos) y llevan el memorando de ronda. Ronda 2 → ninguno pasa de la fase Legalizados (Inicio, En revisión, En corrección, Para legalizar, Legalizado, Para revisión) y no tiene memorando.
+- **Memorandos de ronda:** `php artisan prueba:documentos` registra, para los procesos desde «Para publicar», lo mismo que `ServicioRonda::registrarSolicitud`: solicitud de ronda (se reutiliza la existente de la ronda/tipo, p. ej. la de la Ronda 1; si no existe se crea `PRUEBA-RONDA3-M` con 48 h y 24 h y su PDF), `solicitud_ronda_procesos`, un documento `MEMORANDO_SOLICITUD_PUBLICACION` con PDF por proceso (transición `registrar_memorando_ronda`), `solicitudes_publicacion` remitida y su detalle. Suspende solo durante la carga el disparador que exige estado «Legalizado» al insertar en `solicitud_ronda_procesos`.
+- **Limpieza:** `php artisan prueba:documentos --limpiar` quita también esas filas (y la solicitud `PRUEBA-…` si queda vacía); la solicitud original de la Ronda 1 se conserva con sus procesos. Luego `03b_limpiar_carga_abastecimiento.sql` borra los procesos.
+- **Orden completo para cargar de nuevo:** (1) `prueba:documentos --limpiar`; (2) `03b_limpiar_carga_abastecimiento.sql`; (3) `03_carga_med_bes_tres_rondas.sql`; (4) `prueba:documentos`.

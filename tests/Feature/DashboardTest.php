@@ -16,7 +16,7 @@ use Livewire\Livewire;
 use Tests\Feature\Concerns\CreaProcesos;
 use Tests\TestCase;
 
-/** Carga por analista, procesos detenidos, tiempos por etapa (16c) y Vista del Gerente (16d). */
+/** Carga por analista, procesos detenidos, tiempos por etapa (16c) y Reporte Gerencial (16d). */
 class DashboardTest extends TestCase
 {
     use CreaProcesos;
@@ -174,6 +174,8 @@ class DashboardTest extends TestCase
         $this->assertSame(2, $s->cifras($this->gerente, [])['procesos']);
         $this->assertEqualsWithDelta(130.0, $s->cifras($this->gerente, [])['monto'], 0.001);
         $this->assertSame(2, $s->cifras($this->gerente, [])['proveedores']);
+        $this->assertArrayHasKey('items', $s->cifras($this->gerente, []));
+        $this->assertGreaterThanOrEqual(0, $s->cifras($this->gerente, [])['items']);
 
         $this->assertSame(1, $s->cifras($this->gerente, ['anio' => 2025])['procesos']);
         $this->assertSame(1, $s->cifras($this->gerente, ['texto' => 'OC-A'])['procesos']);
@@ -187,7 +189,7 @@ class DashboardTest extends TestCase
         $this->conOrden('Proceso', 'OC-1', '2026-03-10');
 
         $this->actingAs($this->gerente);
-        $this->get(VistaGerente::getUrl())->assertOk()->assertSee('Vista del Gerente');
+        $this->get(VistaGerente::getUrl())->assertOk()->assertSee('Tablero Compras Estratégicas');
         Livewire::test(VistaGerente::class)->assertOk()->assertSee('OC-1')->assertSee('CUM-1');
 
         $this->actingAs($this->analista);
@@ -300,7 +302,7 @@ class DashboardTest extends TestCase
         $this->get('/admin')->assertOk()->assertDontSee('Para actuar');
     }
 
-    // ---- 16f: Vista del Gerente, procesos en tramite ----
+    // ---- 16f: Reporte Gerencial, procesos en tramite ----
 
     public function test_el_gerente_ve_los_procesos_en_tramite_sin_orden_de_compra(): void
     {
@@ -339,6 +341,23 @@ class DashboardTest extends TestCase
         $this->assertCount(2, $filas);
         $this->assertSame('CUM-S', $filas[1][2]);
         $this->assertSame(3, (int) $filas[1][3]);
+    }
+
+    public function test_en_tramite_incluye_los_cerrados_sin_orden_y_filtra_por_ronda(): void
+    {
+        $cierre = $this->enEstado('Cerrado sin ofertas', 'CIERRE');
+        $this->enEstado('Para reapertura', 'PARA_REAPERTURA');
+        $this->enEstado('Terminado no cuenta', 'TERMINADO');
+        $otraRonda = \App\Models\Ronda::create(['anio' => 2026, 'nombre' => 'Ronda 9']);
+        $cierre->forceFill(['ronda_id' => $otraRonda->id])->save();
+        $s = app(ServicioGerente::class);
+
+        $this->assertSame(2, $s->cifras($this->gerente, ['modo' => 'tramite'])['procesos']);
+        $estado = DB::table('estados_proceso')->where('codigo', 'CIERRE')->value('id');
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'tramite', 'estado' => $estado])['procesos']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'tramite', 'ronda' => $otraRonda->id])['procesos']);
+        $this->assertSame(0, $s->cifras($this->gerente, ['modo' => 'tramite', 'ronda' => 999999])['procesos']);
+        $this->assertArrayHasKey($otraRonda->id, $s->opciones($this->gerente)['rondas']);
     }
 
     public function test_la_pagina_cambia_entre_con_orden_y_en_tramite(): void

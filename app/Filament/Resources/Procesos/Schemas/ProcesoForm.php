@@ -48,6 +48,10 @@ class ProcesoForm
                         })
                         ->disabled(fn (?\App\Models\Proceso $record) => $record !== null
                             && DB::table('solicitud_ronda_procesos')->where('proceso_id', $record->id)->exists()),
+                    Select::make('categoria_producto')
+                        ->label('Medicamentos / Dispositivos (BES)')
+                        ->options(\App\Models\Proceso::CATEGORIAS_LARGO)
+                        ->required(),
                     Textarea::make('objeto_contratacion')
                         ->label('Objeto de contratación')
                         ->required()

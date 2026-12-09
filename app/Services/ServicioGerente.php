@@ -9,7 +9,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Vista del Gerente (solo lectura): procesos con orden de compra, con su proveedor, administrador, estado y los
+ * Reporte Gerencial (solo lectura): procesos con orden de compra, con su proveedor, administrador, estado y los
  * items adjudicados (cantidad, precio unitario y total de la oferta seleccionada en la orden).
  */
 class ServicioGerente
@@ -33,6 +33,12 @@ class ServicioGerente
 
         if (! empty($filtros['tipo'])) {
             $consulta->where('p.tipo_proceso_id', (int) $filtros['tipo']);
+        }
+        if (! empty($filtros['ronda'])) {
+            $consulta->where('p.ronda_id', (int) $filtros['ronda']);
+        }
+        if (! empty($filtros['categoria'])) {
+            $consulta->where('p.categoria_producto', $filtros['categoria']);
         }
         if (! empty($filtros['estado'])) {
             $consulta->where('p.estado_proceso_id', (int) $filtros['estado']);
@@ -73,7 +79,7 @@ class ServicioGerente
         $pagina = $this->baseOrden($usuario, $filtros)
             ->select('p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'oc.numero as numero_orden', 'oc.fecha_orden',
                 'pr.razon_social as proveedor', 'oc.administrador_nombre as administrador', 'e.nombre as estado', 't.nombre as tipo',
-                'oc.oferta_id', DB::raw($this->totalSql().' as total'))
+                'p.categoria_producto as categoria', 'oc.oferta_id', DB::raw($this->totalSql().' as total'))
             ->orderByDesc('oc.fecha_orden')->orderByDesc('p.id')
             ->paginate($porPagina);
 
@@ -108,17 +114,17 @@ class ServicioGerente
     {
         if ($this->enTramite($filtros)) {
             $f = $this->baseTramite($usuario, $filtros)
-                ->selectRaw('count(*) as procesos, count(*) filter (where '.$this->proveedorSeleccionadoSql().' is not null) as con_proveedor')
+                ->selectRaw('count(*) as procesos, coalesce(sum((select count(*) from proceso_items pi where pi.proceso_id = p.id)), 0) as items, count(*) filter (where '.$this->proveedorSeleccionadoSql().' is not null) as con_proveedor')
                 ->first();
 
-            return ['procesos' => (int) $f->procesos, 'con_proveedor' => (int) $f->con_proveedor];
+            return ['procesos' => (int) $f->procesos, 'items' => (int) $f->items, 'con_proveedor' => (int) $f->con_proveedor];
         }
 
         $f = $this->baseOrden($usuario, $filtros)
-            ->selectRaw('count(*) as procesos, count(distinct oc.proveedor_id) as proveedores, coalesce(sum('.$this->totalSql().'), 0) as monto')
+            ->selectRaw('count(*) as procesos, coalesce(sum((select count(*) from oferta_items oi where oi.oferta_id = oc.oferta_id)), 0) as items, count(distinct oc.proveedor_id) as proveedores, coalesce(sum('.$this->totalSql().'), 0) as monto')
             ->first();
 
-        return ['procesos' => (int) $f->procesos, 'proveedores' => (int) $f->proveedores, 'monto' => (float) $f->monto];
+        return ['procesos' => (int) $f->procesos, 'items' => (int) $f->items, 'proveedores' => (int) $f->proveedores, 'monto' => (float) $f->monto];
     }
 
     /** Filas para exportar: una por item de cada proceso filtrado. Primera fila: encabezados. */
@@ -129,11 +135,11 @@ class ServicioGerente
         }
 
         $filas = [['Objeto de la contratación', 'Código del proceso', 'CUM', 'Número de la orden de compra', 'Fecha de la orden de compra',
-            'Proveedor', 'Administrador de contrato', 'Cantidad', 'Precio unitario', 'Total', 'Estado']];
+            'Proveedor', 'Administrador de contrato', 'Cantidad', 'Precio unitario', 'Total', 'Estado', 'Categoría']];
 
         $procesos = $this->baseOrden($usuario, $filtros)
             ->select('p.codigo', 'p.objeto_contratacion as objeto', 'oc.numero as numero_orden', 'oc.fecha_orden', 'pr.razon_social as proveedor',
-                'oc.administrador_nombre as administrador', 'e.nombre as estado', 'oc.oferta_id')
+                'oc.administrador_nombre as administrador', 'e.nombre as estado', 'p.categoria_producto as categoria', 'oc.oferta_id')
             ->orderByDesc('oc.fecha_orden')->orderByDesc('p.id')->get();
 
         $items = $this->items($procesos->pluck('oferta_id')->all())->groupBy('oferta_id');
@@ -141,7 +147,7 @@ class ServicioGerente
         foreach ($procesos as $p) {
             foreach ($items[$p->oferta_id] ?? [] as $i) {
                 $filas[] = [$p->objeto, $p->codigo, $i->cum, $p->numero_orden, $p->fecha_orden, $p->proveedor, $p->administrador,
-                    $i->cantidad, number_format((float) $i->precio, 4, '.', ''), number_format((float) $i->total, 2, '.', ''), $p->estado];
+                    $i->cantidad, number_format((float) $i->precio, 4, '.', ''), number_format((float) $i->total, 2, '.', ''), $p->estado, Proceso::CATEGORIAS[$p->categoria] ?? ''];
             }
         }
 
@@ -155,6 +161,8 @@ class ServicioGerente
 
         return [
             'tipos' => DB::table('tipos_proceso')->orderBy('nombre')->pluck('nombre', 'id')->all(),
+            'rondas' => DB::table('rondas_contratacion')->orderBy('id')->pluck('nombre', 'id')->all(),
+            'categorias' => Proceso::CATEGORIAS,
             'estados' => DB::table('estados_proceso')->orderBy('orden')->pluck('nombre', 'id')->all(),
             'proveedores' => (clone $base)->orderBy('pr.razon_social')->distinct()->pluck('pr.razon_social', 'pr.id')->all(),
             'anios' => (clone $base)->selectRaw('distinct extract(year from oc.fecha_orden)::int as anio')->orderByDesc('anio')->pluck('anio')->all(),
@@ -183,13 +191,18 @@ class ServicioGerente
             ->join('estados_proceso as e', 'e.id', '=', 'p.estado_proceso_id')
             ->join('tipos_proceso as t', 't.id', '=', 'p.tipo_proceso_id')
             ->whereNull('p.deleted_at')
-            ->where('e.es_final', false)
-            ->where('e.codigo', '<>', 'INICIO')
+            ->whereNotIn('e.codigo', ['INICIO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'])   // CIERRE (devuelto sin orden) si cuenta
             ->whereNotExists(fn ($s) => $s->select(DB::raw(1))->from('ordenes_compra as oc')->whereColumn('oc.proceso_id', 'p.id'))
             ->whereIn('p.id', Proceso::query()->visiblesPara($usuario)->select('procesos.id'));
 
         if (! empty($filtros['tipo'])) {
             $consulta->where('p.tipo_proceso_id', (int) $filtros['tipo']);
+        }
+        if (! empty($filtros['ronda'])) {
+            $consulta->where('p.ronda_id', (int) $filtros['ronda']);
+        }
+        if (! empty($filtros['categoria'])) {
+            $consulta->where('p.categoria_producto', $filtros['categoria']);
         }
         if (! empty($filtros['estado'])) {
             $consulta->where('p.estado_proceso_id', (int) $filtros['estado']);
@@ -205,7 +218,7 @@ class ServicioGerente
     private function columnasTramite(): array
     {
         return [
-            'p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'e.nombre as estado', 't.nombre as tipo',
+            'p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'e.nombre as estado', 't.nombre as tipo', 'p.categoria_producto as categoria',
             DB::raw('coalesce((select max(h.created_at) from historial_estados_proceso h where h.proceso_id = p.id), p.created_at) as entrada'),
             DB::raw("(select string_agg(u.name, ', ') from asignaciones_proceso a join roles r on r.id = a.rol_id join users u on u.id = a.user_id
                       where a.proceso_id = p.id and a.activo and r.codigo = 'COMPRAS_ANALISTA') as analista"),
@@ -244,7 +257,7 @@ class ServicioGerente
 
     private function filasEnTramite(User $usuario, array $filtros): array
     {
-        $filas = [['Objeto de la contratación', 'Código del proceso', 'CUM', 'Cantidad', 'Estado', 'Días en el estado', 'Analista', 'Proveedor seleccionado']];
+        $filas = [['Objeto de la contratación', 'Código del proceso', 'CUM', 'Cantidad', 'Estado', 'Días en el estado', 'Analista', 'Proveedor seleccionado', 'Categoría']];
 
         $procesos = $this->baseTramite($usuario, $filtros)->select($this->columnasTramite())->orderBy('entrada')->orderBy('p.id')->get();
         $items = $this->itemsEnTramite($procesos->pluck('id')->all())->groupBy('proceso_id');
@@ -252,7 +265,7 @@ class ServicioGerente
         foreach ($procesos as $p) {
             $dias = (int) floor(\Carbon\Carbon::parse($p->entrada)->diffInDays(now(), true));
             foreach ($items[$p->id] ?? [] as $i) {
-                $filas[] = [$p->objeto, $p->codigo, $i->cum, $i->cantidad, $p->estado, $dias, $p->analista, $p->proveedor];
+                $filas[] = [$p->objeto, $p->codigo, $i->cum, $i->cantidad, $p->estado, $dias, $p->analista, $p->proveedor, Proceso::CATEGORIAS[$p->categoria] ?? ''];
             }
         }
 

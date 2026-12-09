@@ -31,6 +31,8 @@ class ProcesosRelationManager extends RelationManager
                 TextColumn::make('codigo')->label('Código')->placeholder('Sin asignar')->searchable(),
                 TextColumn::make('objeto_contratacion')->label('Objeto de contratación')->limit(60)->wrap()->searchable(),
                 TextColumn::make('tipoProceso.nombre')->label('Tipo de proceso'),
+                TextColumn::make('categoria_producto')->label('Categoría')->badge()
+                    ->formatStateUsing(fn ($state) => \App\Models\Proceso::CATEGORIAS[$state] ?? $state)->placeholder('-'),
                 TextColumn::make('estadoProceso.nombre')->label('Estado')->badge(),
                 TextColumn::make('memorando_ronda')->label('Memorando de la ronda')
                     ->state(fn ($record) => \Illuminate\Support\Facades\DB::table('solicitud_ronda_procesos as sp')

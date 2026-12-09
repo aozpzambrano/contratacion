@@ -283,6 +283,7 @@ class RondasTest extends TestCase
                 'tipo_proceso_id' => $a->tipo_proceso_id,
                 'ronda_id' => $this->ronda->id,
                 'objeto_contratacion' => 'Tardio',
+                'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
             ])
             ->call('create')
@@ -382,6 +383,7 @@ class RondasTest extends TestCase
             ->fillForm([
                 'tipo_proceso_id' => TipoProceso::value('id'),
                 'objeto_contratacion' => 'Sin ronda',
+                'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
             ])
             ->call('create')
@@ -397,6 +399,7 @@ class RondasTest extends TestCase
                 'tipo_proceso_id' => TipoProceso::value('id'),
                 'ronda_id' => $this->ronda->id,
                 'objeto_contratacion' => 'Medicamentos en ronda',
+                'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
             ])
             ->call('create')
