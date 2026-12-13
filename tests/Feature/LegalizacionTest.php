@@ -319,9 +319,9 @@ class LegalizacionTest extends TestCase
 
         $servicio = app(ServicioDocumento::class);
         $proceso = $this->proceso->fresh();
-        // la unidad solo ve los tipos editables y Otros documentos; el analista y el Jefe no cargan en este estado
+        // la unidad solo ve los tipos editables y Otros documentos (el Distributivo solo entra al remitir legalizados); el analista y el Jefe no cargan en este estado
         $this->assertEqualsCanonicalizing(
-            ['Distributivo', 'Fichas tecnicas', 'Certificado de no catalogado', 'Validacion de firmas electronicas', 'Autorizacion del requerimiento', 'Otros documentos'],
+            ['Fichas tecnicas', 'Certificado de no catalogado', 'Validacion de firmas electronicas', 'Autorizacion del requerimiento', 'Otros documentos'],
             $servicio->tiposDisponibles($proceso, $this->unidad)->values()->all()
         );
         $this->assertTrue($servicio->tiposDisponibles($proceso, $this->analista)->isEmpty());
@@ -335,7 +335,8 @@ class LegalizacionTest extends TestCase
         $this->assertTrue($servicio->puedeAgregarVersion($fichas, $this->unidad));
         foreach (['DISTRIBUTIVO', 'VALIDACION_FIRMAS_ELECTRONICAS', 'CERTIFICADO_NO_CATALOGADO', 'AUTORIZACION_REQUERIMIENTO'] as $codigo) {
             $editable = $this->documentosDe($codigo)->first();
-            $this->assertTrue($servicio->puedeAgregarVersion($editable, $this->unidad), "{$codigo}: nueva version");
+            // el Distributivo genera la distribucion al remitir: no admite versiones nuevas
+            $this->assertSame($codigo !== 'DISTRIBUTIVO', $servicio->puedeAgregarVersion($editable, $this->unidad), "{$codigo}: nueva version");
             $this->assertTrue($servicio->puedeAnular($editable, $this->unidad), "{$codigo}: eliminar");
         }
         $this->assertFalse($servicio->puedeAgregarVersion($fichas, $this->analista));

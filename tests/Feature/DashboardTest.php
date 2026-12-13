@@ -10,6 +10,7 @@ use App\Models\Proceso;
 use App\Models\User;
 use App\Services\ServicioEscritorio;
 use App\Services\ServicioGerente;
+use App\Services\ServicioReporteExcel;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
@@ -217,6 +218,40 @@ class DashboardTest extends TestCase
         Livewire::test(VistaGerente::class)->callAction('exportar')->assertFileDownloaded();
     }
 
+    public function test_el_excel_completo_trae_items_ofertas_y_hojas_de_apoyo(): void
+    {
+        $this->conOrden('Proceso exportado', 'OC-9', '2026-03-10');
+        $ids = app(ServicioGerente::class)->idsProcesos($this->gerente, []);
+        $this->assertCount(1, $ids);
+
+        $hojas = app(ServicioReporteExcel::class)->hojas($ids);
+
+        $this->assertSame(['Procesos e ítems', 'Publicaciones', 'Ofertas', 'Entregas'], array_keys($hojas));
+        $items = $hojas['Procesos e ítems'];
+        $this->assertCount(3, $items);   // encabezado + 2 ítems
+        $enc = array_flip($items[0]);
+        $this->assertSame('Administrador de la orden de compra', $items[0][$enc['Administrador de la orden de compra']]);
+        $this->assertSame('OC-9', $items[1][$enc['N.º orden de compra']]);
+        $this->assertSame('CUM-2', $items[2][$enc['CUM']]);
+        $this->assertCount(count($items[0]), $items[1]);   // todas las filas con el mismo ancho
+        $this->assertCount(count($items[0]), $items[2]);
+    }
+
+    public function test_el_boton_exportar_excel_descarga_un_xlsx_valido(): void
+    {
+        $this->conOrden('Proceso exportado', 'OC-9', '2026-03-10');
+        $this->actingAs($this->gerente);
+
+        Livewire::test(VistaGerente::class)->callAction('exportarExcel')->assertFileDownloaded();
+
+        $ruta = app(ServicioReporteExcel::class)->generar(app(ServicioGerente::class)->idsProcesos($this->gerente, []));
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($ruta));
+        $this->assertStringContainsString('Procesos e ítems', $zip->getFromName('xl/workbook.xml'));
+        $zip->close();
+        @unlink($ruta);
+    }
+
     // ---- 16e: tarjetas por rol ----
 
     private function asignarA(Proceso $p, User $usuario, string $rol): void
@@ -343,7 +378,7 @@ class DashboardTest extends TestCase
         $this->assertSame(3, (int) $filas[1][3]);
     }
 
-    public function test_en_tramite_incluye_los_cerrados_sin_orden_y_filtra_por_ronda(): void
+    public function test_devueltos_incluye_los_cerrados_sin_orden_y_filtra_por_ronda(): void
     {
         $cierre = $this->enEstado('Cerrado sin ofertas', 'CIERRE');
         $this->enEstado('Para reapertura', 'PARA_REAPERTURA');
@@ -352,12 +387,83 @@ class DashboardTest extends TestCase
         $cierre->forceFill(['ronda_id' => $otraRonda->id])->save();
         $s = app(ServicioGerente::class);
 
-        $this->assertSame(2, $s->cifras($this->gerente, ['modo' => 'tramite'])['procesos']);
+        $this->assertSame(0, $s->cifras($this->gerente, ['modo' => 'tramite'])['procesos']);   // los devueltos ya no cuentan como en trámite
+        $this->assertSame(2, $s->cifras($this->gerente, ['modo' => 'devueltos'])['procesos']);
         $estado = DB::table('estados_proceso')->where('codigo', 'CIERRE')->value('id');
-        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'tramite', 'estado' => $estado])['procesos']);
-        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'tramite', 'ronda' => $otraRonda->id])['procesos']);
-        $this->assertSame(0, $s->cifras($this->gerente, ['modo' => 'tramite', 'ronda' => 999999])['procesos']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'devueltos', 'estado' => $estado])['procesos']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'devueltos', 'ronda' => $otraRonda->id])['procesos']);
+        $this->assertSame(0, $s->cifras($this->gerente, ['modo' => 'devueltos', 'ronda' => 999999])['procesos']);
         $this->assertArrayHasKey($otraRonda->id, $s->opciones($this->gerente)['rondas']);
+    }
+
+    public function test_devueltos_muestra_la_razon_de_la_devolucion_y_la_exporta(): void
+    {
+        $con = $this->enEstado('Devuelto con razon', 'PARA_REAPERTURA');
+        $this->enEstado('Cerrado sin razon', 'CIERRE');
+        $this->enEstado('Sigue en comision', 'EN_COMISION');
+        DB::table('proceso_items')->insert(['proceso_id' => $con->id, 'numero_linea' => 1, 'cum' => 'CUM-D', 'descripcion' => 'Item D', 'cantidad' => 3]);
+        DB::table('devoluciones')->insert([
+            'proceso_id' => $con->id, 'motivo' => 'Las especificaciones no coinciden con las ofertas.',
+            'reapertura_permitida' => true, 'user_id' => $this->gerente->id,
+        ]);
+        $s = app(ServicioGerente::class);
+
+        $this->assertSame(2, $s->cifras($this->gerente, ['modo' => 'devueltos'])['procesos']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'devueltos'])['sin_razon']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'tramite'])['procesos']);
+
+        $fila = $s->procesos($this->gerente, ['modo' => 'devueltos'])->firstWhere('id', $con->id);
+        $this->assertSame('Las especificaciones no coinciden con las ofertas.', $fila->razon_devolucion);
+
+        $filas = $s->filasExportacion($this->gerente, ['modo' => 'devueltos']);
+        $this->assertSame('Razón de la devolución', $filas[0][9]);
+        $this->assertSame('Las especificaciones no coinciden con las ofertas.', $filas[1][9]);
+
+        $this->actingAs($this->gerente);
+        Livewire::test(VistaGerente::class)->call('cambiarModo', 'devueltos')->assertSet('modo', 'devueltos')
+            ->assertSee('Razón de la devolución')->assertSee('Las especificaciones no coinciden con las ofertas.')
+            ->assertSee('Sin razón registrada')->assertDontSee('Sigue en comision')
+            ->callAction('exportar')->assertFileDownloaded();
+    }
+
+    public function test_el_filtro_de_estado_solo_ofrece_los_estados_del_boton_activo(): void
+    {
+        $s = app(ServicioGerente::class);
+        $nombres = fn (string $modo) => array_values($s->opciones($this->gerente, $modo)['estados']);
+
+        $devueltos = DB::table('estados_proceso')->whereIn('codigo', ['PARA_REAPERTURA', 'PARA_REPUBLICAR', 'CIERRE'])->orderBy('orden')->pluck('nombre')->all();
+        $this->assertCount(3, $devueltos);
+        $this->assertSame($devueltos, $nombres('devueltos'));
+
+        $nombre = fn (string $codigo) => DB::table('estados_proceso')->where('codigo', $codigo)->value('nombre');
+
+        $tramite = $nombres('tramite');
+        $this->assertContains($nombre('EN_REVISION'), $tramite);
+        $this->assertContains($nombre('GENERACION_ORDEN_COMPRA'), $tramite);
+        foreach (['INICIO', 'CIERRE', 'PARA_REAPERTURA', 'PARA_REPUBLICAR', 'TERMINADO', 'ASIGNACION_ADMINISTRADOR'] as $codigo) {
+            $this->assertNotContains($nombre($codigo), $tramite, $codigo);
+        }
+
+        $orden = $nombres('orden');
+        $this->assertContains($nombre('GENERACION_ORDEN_COMPRA'), $orden);
+        $this->assertContains($nombre('TERMINADO'), $orden);
+        foreach (['INICIO', 'EN_REVISION', 'EN_COMISION', 'CIERRE', 'PARA_REAPERTURA', 'PARA_REPUBLICAR'] as $codigo) {
+            $this->assertNotContains($nombre($codigo), $orden, $codigo);
+        }
+    }
+
+    public function test_cambiar_de_boton_limpia_el_estado_y_la_lista_se_pagina(): void
+    {
+        for ($i = 1; $i <= 12; $i++) {
+            $this->enEstado("Devuelto {$i}", 'CIERRE');
+        }
+        $this->actingAs($this->gerente);
+
+        Livewire::test(VistaGerente::class)
+            ->set('estado', (string) DB::table('estados_proceso')->where('codigo', 'CIERRE')->value('id'))
+            ->call('cambiarModo', 'devueltos')->assertSet('estado', null)->assertSee('Devuelto 1')
+            ->set('porPagina', 10)->assertDontSee('Devuelto 12')
+            ->set('porPagina', 25)->assertSee('Devuelto 12');
     }
 
     public function test_la_pagina_cambia_entre_con_orden_y_en_tramite(): void

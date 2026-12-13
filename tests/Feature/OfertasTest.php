@@ -415,7 +415,7 @@ class OfertasTest extends TestCase
 
         $informes->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
             'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
-        ]);
+        ], [], null, 'Razón de prueba: documentación incompleta.');
 
         $this->assertSame('PARA_REAPERTURA', $this->proceso->fresh()->estadoProceso->codigo);
         // vuelve a la unidad requirente: la fase pasa de Precontractual a Preparatoria
@@ -536,6 +536,41 @@ class OfertasTest extends TestCase
         }
     }
 
+    public function test_el_informe_de_devolucion_exige_y_guarda_la_razon_de_la_devolucion(): void
+    {
+        [$proceso, $comision] = $this->procesoEnComision();
+        $informes = app(ServicioInformeComision::class);
+        $archivos = fn () => ['memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf')];
+
+        try {
+            $informes->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, $archivos(), [], null, '   ');
+            $this->fail('Debio exigir la razon de la devolucion');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('razón', $e->getMessage());
+        }
+        $this->assertSame('EN_COMISION', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame(0, DB::table('devoluciones')->where('proceso_id', $proceso->id)->count());
+        $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'));
+
+        $informes->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, $archivos(), [], null, '  Las especificaciones técnicas no coinciden con las ofertas recibidas.  ');
+
+        $this->assertSame('PARA_REAPERTURA', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertSame(
+            'Las especificaciones técnicas no coinciden con las ofertas recibidas.',
+            DB::table('devoluciones')->where('proceso_id', $proceso->id)->value('motivo')
+        );
+    }
+
+    public function test_el_modal_de_devolucion_pide_la_razon(): void
+    {
+        [$proceso, $comision] = $this->procesoEnComision();
+
+        $this->actingAs($comision);
+        Livewire::test(ViewProceso::class, ['record' => $proceso->getKey()])
+            ->callAction('remitir_informe', ['tipo_informe' => ServicioInformeComision::DEVOLUCION, 'razon_devolucion' => ''])
+            ->assertHasActionErrors(['razon_devolucion' => 'required']);
+    }
+
     public function test_el_modal_del_informe_de_seleccion_pide_la_oferta_ganadora_y_la_unidad_no_la_ve(): void
     {
         [$proceso, $comision] = $this->procesoEnComision();
@@ -627,7 +662,7 @@ class OfertasTest extends TestCase
         [$proceso, $comision] = $this->procesoEnComision();
         app(ServicioInformeComision::class)->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
             'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
-        ]);
+        ], [], null, 'Razón de prueba: documentación incompleta.');
 
         return $this->proceso->fresh();
     }
@@ -1076,7 +1111,7 @@ class OfertasTest extends TestCase
         $tardio = $servicio->crearDocumento($proceso, $otros, null, $ruta, $nombre, null, $comision);
         app(ServicioInformeComision::class)->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
             'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
-        ]);
+        ], [], null, 'Razón de prueba: documentación incompleta.');
         $proceso = $proceso->fresh();
         $this->assertTrue($servicio->tiposDisponibles($proceso, $comision->fresh())->isEmpty());
         $this->assertFalse($servicio->puedeAnular($tardio->fresh(), $comision->fresh()));
@@ -1477,7 +1512,7 @@ class OfertasTest extends TestCase
 
         $informes->remitir($proceso, $comision, ServicioInformeComision::DEVOLUCION, [
             'memorando' => $this->pdfTemporal('memo.pdf'), 'informe' => $this->pdfTemporal('informe.pdf'), 'firmas' => $this->pdfTemporal('firmas.pdf'),
-        ], [$this->pdfTemporal('anexo_uno.pdf'), $this->pdfTemporal('anexo_dos.pdf')]);
+        ], [$this->pdfTemporal('anexo_uno.pdf'), $this->pdfTemporal('anexo_dos.pdf')], null, 'Razón de prueba: documentación incompleta.');
 
         $this->assertSame('PARA_REAPERTURA', $this->proceso->fresh()->estadoProceso->codigo);
         $docs = DB::table('documentos')->where('proceso_id', $proceso->id)->where('tipo_documento_id', $otros)->get();

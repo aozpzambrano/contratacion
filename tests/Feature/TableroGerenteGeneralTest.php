@@ -183,4 +183,40 @@ class TableroGerenteGeneralTest extends TestCase
             ->assertSee('Dispositivo')
             ->assertDontSee('Medicamento A');
     }
+
+    public function test_la_tarjeta_de_comprado_trae_el_administrador_de_contrato(): void
+    {
+        $p = $this->conItems('Comprado A', 'ADMINISTRACION_CONTRATO');
+        $sinOrden = $this->conItems('Comprado B', 'GENERACION_ORDEN_COMPRA');
+        $item = DB::table('proceso_items')->where('proceso_id', $p->id)->value('id');
+        [$oferta, $proveedor] = $this->ofertaSeleccionada($p);
+        DB::table('oferta_items')->insert(['proceso_id' => $p->id, 'oferta_id' => $oferta, 'proceso_item_id' => $item, 'precio_unitario' => 1]);
+        DB::table('ordenes_compra')->insert([
+            'proceso_id' => $p->id, 'oferta_id' => $oferta, 'proveedor_id' => $proveedor, 'numero' => 'OC-1',
+            'fecha_orden' => now()->toDateString(), 'administrador_nombre' => 'Carlos Administrador',
+        ]);
+
+        $tarjetas = collect(app(ServicioTablero::class)->tablero($this->gerente)['columnas']['comprado']['tarjetas']);
+
+        $this->assertSame('Carlos Administrador', $tarjetas->firstWhere('proceso_id', $p->id)['administrador']);
+        $this->assertNull($tarjetas->firstWhere('proceso_id', $sinOrden->id)['administrador']);
+
+        $this->actingAs($this->gerente);
+        Livewire::test(TableroGerenteGeneral::class)->assertSee('Administrador de contrato')->assertSee('Carlos Administrador');
+    }
+
+    public function test_las_tarjetas_muestran_ronda_y_categoria_pero_no_el_estado_y_se_paginan_por_columna(): void
+    {
+        $p = $this->conItems('Muchos items', 'EN_REVISION', 12);
+        DB::table('procesos')->where('id', $p->id)->update(['categoria_producto' => 'BES']);
+        $this->actingAs($this->gerente);
+
+        $pagina = Livewire::test(TableroGerenteGeneral::class)
+            ->assertSee('Dispositivo')
+            ->assertDontSee('En revisión</span>', false)
+            ->assertSee('#10')->assertDontSee('#11')
+            ->assertDontSee('Orden: ranking');
+        $pagina->set('porPagina', 25)->assertSee('#12');
+        $pagina->set('porPagina', 10)->call('gotoPage', 2, 'pagina_contratacion')->assertSee('#11');
+    }
 }

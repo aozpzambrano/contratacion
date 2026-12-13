@@ -1,0 +1,4 @@
+# Tablero Compras Estratégicas: Con orden de compra / En trámite / Devueltos (Entrega 16s)
+- Tres botones: **Con orden de compra**, **En trámite** (en curso sin orden; excluye Inicio, finales y devueltos) y **Devueltos** (Para reapertura, Para republicar y Cierre, sin orden). Equivale a las columnas En contratación + Certificación y Devuelto del Tablero Gerente General, pero por proceso.
+- En **Devueltos** cada tarjeta muestra la **razón de la devolución** (`devoluciones.motivo` más reciente, la que registra la Comisión Técnica al remitir el informe de devolución) y la fecha; sin razón aparece «Sin razón registrada» y la cifra «Sin razón registrada» cuenta esos casos. El CSV agrega «Razón de la devolución» y «Fecha de la devolución».
+- Cambio de comportamiento: «En trámite» ya no incluye los devueltos (antes se mezclaban).

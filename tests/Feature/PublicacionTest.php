@@ -314,19 +314,35 @@ class PublicacionTest extends TestCase
         $this->assertDatabaseHas('auditoria', ['evento' => 'expediente.publicacion_generado', 'entidad_id' => $this->proceso->id]);
     }
 
-    public function test_el_distributivo_admite_varios_archivos_pdf_word_y_excel(): void
+    public function test_el_distributivo_admite_varios_archivos_xlsx(): void
     {
         $distributivos = [
-            $this->pdfTemporal('distributivo.pdf', "%PDF-1.4\nd"),
-            $this->pdfTemporal('distributivo.docx', 'word'),
-            $this->pdfTemporal('distributivo.xlsx', 'excel'),
+            $this->distributivoTemporal($this->proceso, 'CUM-A', 'distributivo_1.xlsx'),
+            $this->distributivoTemporal($this->proceso, 'CUM-B', 'distributivo_2.xlsx'),
+            $this->distributivoTemporal($this->proceso, 'CUM-C', 'distributivo_3.xlsx'),
         ];
         $this->remitirLegalizados($this->proceso, $this->unidad, [24, 48], 'AIL-GER-2026-001-M', $distributivos);
 
         $docs = Documento::where('proceso_id', $this->proceso->id)
             ->whereHas('tipoDocumento', fn ($q) => $q->where('codigo', 'DISTRIBUTIVO'))->with('versionActual.archivo')->get();
         $this->assertCount(3, $docs);
-        $this->assertEqualsCanonicalizing(['pdf', 'docx', 'xlsx'], $docs->map(fn ($d) => $d->versionActual->archivo->extension)->all());
+        $this->assertEqualsCanonicalizing(['xlsx', 'xlsx', 'xlsx'], $docs->map(fn ($d) => $d->versionActual->archivo->extension)->all());
+    }
+
+    public function test_el_distributivo_rechaza_pdf_word_y_otros_formatos(): void
+    {
+        foreach (['distributivo.pdf', 'distributivo.docx', 'distributivo.xls', 'distributivo.csv'] as $nombre) {
+            $antes = Documento::where('proceso_id', $this->proceso->id)->count();
+            try {
+                $this->remitirLegalizados($this->proceso, $this->unidad, [24], 'AIL-GER-2026-001-M', [$this->pdfTemporal($nombre, 'x')]);
+                $this->fail("Debio rechazar {$nombre}");
+            } catch (\DomainException $e) {
+                $this->assertStringContainsString('Tipo de archivo no permitido', $e->getMessage(), $nombre);
+                $this->assertStringContainsString('Formatos aceptados: XLSX.', $e->getMessage(), $nombre);
+            }
+            $this->assertSame($antes, Documento::where('proceso_id', $this->proceso->id)->count(), $nombre);
+        }
+        $this->assertSame('PARA_LEGALIZAR', $this->proceso->fresh()->estadoProceso->codigo);
     }
 
     public function test_personal_para_designacion_es_obligatorio_para_remitir(): void
@@ -390,7 +406,7 @@ class PublicacionTest extends TestCase
     {
         $this->cargarTodosLosFijos();
         $this->remitirLegalizados($this->proceso, $this->unidad, [24, 48], 'AIL-GER-2026-001-M', [
-            $this->pdfTemporal('dist_1.xlsx', 'excel'), $this->pdfTemporal('dist_2.docx', 'word'),
+            $this->distributivoTemporal($this->proceso, 'CUM-A', 'dist_1.xlsx'), $this->distributivoTemporal($this->proceso, 'CUM-B', 'dist_2.xlsx'),
         ]);
         $this->procesos->asignarAnalista($this->proceso->fresh(), $this->analista, $this->jefe);
         $this->proceso = $this->proceso->fresh();
@@ -462,14 +478,14 @@ class PublicacionTest extends TestCase
         }
         $this->assertSame('PARA_LEGALIZAR', $this->proceso->fresh()->estadoProceso->codigo);
 
-        // con el Distributivo (un solo archivo Word) se remite
-        $this->remitirLegalizados($this->proceso, $this->unidad, [24], 'AIL-9', [$this->pdfTemporal('distributivo.docx', 'word')]);
+        // con el Distributivo (un solo archivo Excel) se remite
+        $this->remitirLegalizados($this->proceso, $this->unidad, [24], 'AIL-9', [$this->distributivoTemporal($this->proceso)]);
         $this->assertSame('LEGALIZADO', $this->proceso->fresh()->estadoProceso->codigo);
     }
 
     public function test_los_documentos_se_muestran_en_el_orden_del_expediente(): void
     {
-        $this->remitirLegalizados($this->proceso, $this->unidad, [24, 48], 'AIL-GER-2026-001-M', [$this->pdfTemporal('dist.xlsx', 'excel')]);
+        $this->remitirLegalizados($this->proceso, $this->unidad, [24, 48], 'AIL-GER-2026-001-M', [$this->distributivoTemporal($this->proceso, null, 'dist.xlsx')]);
         $this->procesos->asignarAnalista($this->proceso->fresh(), $this->analista, $this->jefe);
         $this->proceso = $this->proceso->fresh();
         $servicio = app(ServicioExpedientePublicacion::class);
@@ -505,7 +521,7 @@ class PublicacionTest extends TestCase
     {
         $this->cargarTodosLosFijos();
         $this->remitirLegalizados($this->proceso, $this->unidad, [24, 48], 'AIL-GER-2026-001-M', [
-            $this->pdfTemporal('a.xlsx', 'excel'), $this->pdfTemporal('b.xlsx', 'excel'), $this->pdfTemporal('c.docx', 'word'),
+            $this->distributivoTemporal($this->proceso, 'CUM-A', 'a.xlsx'), $this->distributivoTemporal($this->proceso, 'CUM-B', 'b.xlsx'), $this->distributivoTemporal($this->proceso, 'CUM-C', 'c.xlsx'),
         ]);
         $this->procesos->asignarAnalista($this->proceso->fresh(), $this->analista, $this->jefe);
         $this->proceso = $this->proceso->fresh();

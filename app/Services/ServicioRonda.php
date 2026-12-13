@@ -71,8 +71,8 @@ class ServicioRonda
     }
 
     /**
-     * Procesos del mismo tipo y ronda que aun NO estan Legalizados y siguen sin memorando: mientras existan no se puede
-     * registrar el memorando (la solicitud se hace para todos los procesos del tipo a la vez).
+     * Procesos del mismo tipo y ronda que aun NO estan Legalizados y siguen sin memorando. Ya no bloquean el memorando:
+     * el Jefe de Compras elige los procesos que incluye y confirma que los demas quedan pendientes.
      *
      * @return Collection<int, Proceso>
      */
@@ -84,17 +84,25 @@ class ServicioRonda
     }
 
     /** Mensaje de bloqueo (o null si todos los procesos del tipo estan Legalizados). */
-    public function mensajePendientes(Ronda $ronda, User $usuario, ?int $tipoProcesoId): ?string
+    /**
+     * Aviso de los procesos de la ronda y el tipo que quedan SIN este memorando (no estan Legalizados, o estan Legalizados
+     * pero no se marcaron), con su estado. Null si no queda ninguno. Para registrar el memorando hay que confirmarlo.
+     *
+     * @param  array<int, int|string>  $seleccionados  ids de los procesos que se incluyen en el memorando
+     */
+    public function mensajePendientes(Ronda $ronda, User $usuario, ?int $tipoProcesoId, array $seleccionados = []): ?string
     {
-        $pendientes = $this->pendientes($ronda, $usuario, $tipoProcesoId);
-        if ($pendientes->isEmpty()) {
+        $seleccionados = array_map('intval', $seleccionados);
+        $fuera = $this->sinMemorando($ronda, $usuario, $tipoProcesoId)->with('estadoProceso')->orderBy('id')->get()
+            ->reject(fn (Proceso $p) => in_array($p->id, $seleccionados, true));
+        if ($fuera->isEmpty()) {
             return null;
         }
-        $detalle = $pendientes->take(8)->map(fn (Proceso $p) => "N.° {$p->id} ({$p->estadoProceso->nombre})")->implode(', ')
-            .($pendientes->count() > 8 ? ' y '.($pendientes->count() - 8).' más' : '');
+        $detalle = $fuera->take(8)->map(fn (Proceso $p) => "N.° {$p->id} ({$p->estadoProceso->nombre})")->implode(', ')
+            .($fuera->count() > 8 ? ' y '.($fuera->count() - 8).' más' : '');
 
-        return 'No todos los procesos de este tipo están en estado «Legalizado»: faltan '.$pendientes->count().' ('.$detalle.'). '
-            .'No se puede registrar el memorando hasta que todos los procesos estén «Legalizado».';
+        return 'Quedan '.$fuera->count().' proceso(s) de esta ronda y tipo sin incluir en este memorando: '.$detalle.'. '
+            .'Seguirán pendientes y se podrán incluir en otro memorando cuando estén «Legalizado».';
     }
 
     /** Tipos de proceso con procesos de la ronda sin memorando para el usuario (id => nombre). */
@@ -109,11 +117,12 @@ class ServicioRonda
     }
 
     /**
-     * @param  array<int, int|string>  $procesoIds  procesos que incluye el memorando (todos deben estar Para legalizar)
+     * @param  array<int, int|string>  $procesoIds  procesos que incluye el memorando (todos deben estar Legalizado)
+     * @param  bool  $confirmaPendientes  el usuario confirma registrar el memorando aunque queden procesos de la ronda y el tipo sin incluir
      * @param  array{0: string, 1: string}  $memorando  [ruta temporal, nombre original] (PDF)
      * @param  array<int, int|string>  $horas  horas de cada publicacion, en orden
      */
-    public function registrarSolicitud(Ronda $ronda, int $tipoProcesoId, User $usuario, array $procesoIds, array $memorando, string $numeroMemorando, array $horas): SolicitudPublicacionRonda
+    public function registrarSolicitud(Ronda $ronda, int $tipoProcesoId, User $usuario, array $procesoIds, array $memorando, string $numeroMemorando, array $horas, bool $confirmaPendientes = false): SolicitudPublicacionRonda
     {
         $disco = Storage::disk(ServicioDocumento::DISCO);
         $temporal = (string) ($memorando[0] ?? '');
@@ -132,9 +141,6 @@ class ServicioRonda
             if ($procesoIds === []) {
                 throw new DomainException('Seleccione al menos un proceso.');
             }
-            if (($mensaje = $this->mensajePendientes($ronda, $usuario, $tipo->id)) !== null) {
-                throw new DomainException($mensaje);
-            }
             $elegibles = $this->elegibles($ronda, $usuario, $tipo->id)->keyBy('id');
             foreach ($procesoIds as $id) {
                 if (! $elegibles->has($id)) {
@@ -142,9 +148,14 @@ class ServicioRonda
                 }
             }
 
+            // Procesos de la ronda y el tipo que quedan fuera (en cualquier estado): se registra solo si el usuario lo confirma
+            if (! $confirmaPendientes && ($mensaje = $this->mensajePendientes($ronda, $usuario, $tipo->id, $procesoIds)) !== null) {
+                throw new DomainException($mensaje.' Confirme para registrar el memorando.');
+            }
+
             $this->validarMemorando($temporal, (string) ($memorando[1] ?? ''));
 
-            $solicitud = DB::transaction(function () use ($ronda, $tipo, $usuario, $procesoIds, $memorando, $numeroMemorando, $horas, $disco, $temporal, $elegibles, &$definitivo, &$copias) {
+            $solicitud = DB::transaction(function () use ($ronda, $tipo, $usuario, $procesoIds, $memorando, $numeroMemorando, $horas, $disco, $temporal, $elegibles, $confirmaPendientes, &$definitivo, &$copias) {
                 $definitivo = "rondas/{$ronda->id}/solicitudes/".Str::uuid().'.pdf';
                 $disco->move($temporal, $definitivo);
 
@@ -199,6 +210,7 @@ class ServicioRonda
                         'numero_memorando' => $numeroMemorando,
                         'horas' => $horas,
                         'procesos' => $procesoIds,
+                        'confirmo_pendientes' => $confirmaPendientes,
                     ]),
                 ]);
 

@@ -10,12 +10,14 @@ use App\Services\ServicioRonda;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\EditAction;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 
@@ -39,27 +41,26 @@ class ViewRonda extends ViewRecord
         $servicio = app(ServicioRonda::class);
         $usuario = auth()->user();
 
+        // Aviso de los procesos de la ronda y el tipo que quedan fuera del memorando (null si no queda ninguno)
+        $avisoPendientes = fn (Get $get): ?string => $get('tipo_proceso_id')
+            ? $servicio->mensajePendientes($ronda, $usuario, (int) $get('tipo_proceso_id'), (array) ($get('procesos') ?? []))
+            : null;
+
         $campos = [
             Select::make('tipo_proceso_id')
                 ->label('Tipo de proceso')
                 ->options(fn () => $servicio->tiposElegibles($ronda, $usuario))
                 // con un tipo ya elegido al abrir el formulario, sus procesos salen marcados desde el inicio
                 ->default(fn () => array_key_first($servicio->tiposElegibles($ronda, $usuario)))
-                ->helperText(fn (Get $get) => $get('tipo_proceso_id') ? $servicio->mensajePendientes($ronda, $usuario, (int) $get('tipo_proceso_id')) : null)
                 ->live()
                 ->afterStateUpdated(fn (Set $set, $state) => $set('procesos', $state
                     ? $servicio->elegibles($ronda, $usuario, (int) $state)->pluck('id')->map(fn ($id) => (string) $id)->all()
                     : []))
-                // sin esta regla no se puede continuar mientras haya procesos del tipo que no estan Legalizados
-                ->rule(fn () => function (string $atributo, $valor, \Closure $fallar) use ($servicio, $ronda, $usuario) {
-                    if ($valor && ($mensaje = $servicio->mensajePendientes($ronda, $usuario, (int) $valor)) !== null) {
-                        $fallar($mensaje);
-                    }
-                })
                 ->required(),
             CheckboxList::make('procesos')
                 ->label('Procesos que incluye el memorando')
-                ->helperText('Solo aparecen los procesos de esta ronda que la unidad ya remitió con sus documentos legalizados («Legalizado»).')
+                ->helperText('Marque los procesos que corresponden a este memorando. Solo aparecen los que la unidad ya remitió con sus documentos legalizados («Legalizado»); los demás procesos de la ronda siguen pendientes y se incluyen en otro memorando cuando estén legalizados.')
+                ->live()
                 ->options(fn (Get $get) => $get('tipo_proceso_id')
                     ? $servicio->elegibles($ronda, $usuario, (int) $get('tipo_proceso_id'))
                         ->mapWithKeys(fn ($p) => [$p->id => 'N.° '.$p->id.' — '.($p->codigo ?: 'sin código').' — '.\Illuminate\Support\Str::limit((string) $p->objeto_contratacion, 80)])->all()
@@ -68,6 +69,13 @@ class ViewRonda extends ViewRecord
                     ? $servicio->elegibles($ronda, $usuario, (int) $tipo)->pluck('id')->map(fn ($id) => (string) $id)->all()
                     : [])
                 ->required(),
+            Text::make(fn (Get $get): string => 'Atención: '.$avisoPendientes($get))
+                ->visible(fn (Get $get) => $avisoPendientes($get) !== null),
+            Checkbox::make('confirmo_pendientes')
+                ->label('Confirmo que quedan procesos pendientes y registro el memorando solo para los procesos marcados')
+                ->visible(fn (Get $get) => $avisoPendientes($get) !== null)
+                ->accepted()
+                ->validationMessages(['accepted' => 'Confirme que desea registrar el memorando con procesos pendientes.']),
             FileUpload::make('memorando')
                 ->label('Memorando de solicitud de publicación (PDF)')
                 ->disk(ServicioDocumento::DISCO)
@@ -104,7 +112,7 @@ class ViewRonda extends ViewRecord
             ->icon('heroicon-o-document-text')
             ->visible(fn () => $servicio->puedeRegistrar($this->getRecord(), auth()->user()))
             ->modalHeading('Registrar memorando de solicitud de publicación')
-            ->modalDescription('Se registra una sola vez para los procesos que elija: cada uno queda con su memorando, su número y sus publicaciones. La unidad requirente no los carga.')
+            ->modalDescription('Elija los procesos que corresponden al memorando: cada uno queda con su memorando, su número y sus publicaciones. Si quedan procesos de la ronda en otros estados, se le avisará y deberá confirmarlo. La unidad requirente no carga el memorando.')
             ->modalSubmitActionLabel('Registrar')
             ->schema($campos)
             ->action(function (array $data) {
@@ -118,7 +126,7 @@ class ViewRonda extends ViewRecord
                 try {
                     $solicitud = app(ServicioRonda::class)->registrarSolicitud(
                         $ronda, (int) $data['tipo_proceso_id'], auth()->user(), (array) ($data['procesos'] ?? []),
-                        $archivo, (string) ($data['numero_memorando'] ?? ''), $horas
+                        $archivo, (string) ($data['numero_memorando'] ?? ''), $horas, (bool) ($data['confirmo_pendientes'] ?? false)
                     );
                 } catch (DomainException $e) {
                     Notification::make()->title('No se pudo registrar el memorando')->body($e->getMessage())->danger()->send();

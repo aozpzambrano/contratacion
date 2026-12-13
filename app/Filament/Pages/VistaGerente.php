@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Services\ServicioGerente;
+use App\Services\ServicioReporteExcel;
 use Filament\Actions\Action;
 use Filament\Pages\Page;
 use Livewire\WithPagination;
@@ -22,7 +23,7 @@ class VistaGerente extends Page
 
     protected string $view = 'filament.pages.vista-gerente';
 
-    /** 'orden' (con orden de compra) o 'tramite' (aun sin orden de compra). */
+    /** 'orden' (con orden de compra), 'tramite' (en curso, sin orden) o 'devueltos'. */
     public string $modo = 'orden';
 
     public ?string $tipo = null;
@@ -39,6 +40,9 @@ class VistaGerente extends Page
 
     public ?string $texto = null;
 
+    /** Procesos por página (10 o 25). */
+    public int $porPagina = 10;
+
     public static function canAccess(): bool
     {
         return app(ServicioGerente::class)->puedeVer(auth()->user());
@@ -51,8 +55,8 @@ class VistaGerente extends Page
 
     public function cambiarModo(string $modo): void
     {
-        $this->modo = $modo === 'tramite' ? 'tramite' : 'orden';
-        $this->reset('proveedor', 'anio');
+        $this->modo = in_array($modo, ['tramite', 'devueltos'], true) ? $modo : 'orden';
+        $this->reset('proveedor', 'anio', 'estado');   // el filtro de estado depende del botón elegido
         $this->resetPage();
     }
 
@@ -70,6 +74,18 @@ class VistaGerente extends Page
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('exportarExcel')
+                ->label('Exportar a Excel')
+                ->icon('heroicon-m-table-cells')
+                ->action(function () {
+                    $ids = app(ServicioGerente::class)->idsProcesos(auth()->user(), $this->filtros());
+                    $ruta = app(ServicioReporteExcel::class)->generar($ids);
+                    $nombre = (['tramite' => 'reporte_en_tramite_', 'devueltos' => 'reporte_devueltos_'][$this->modo] ?? 'reporte_ordenes_de_compra_').now()->format('Ymd_His').'.xlsx';
+
+                    return response()->download($ruta, $nombre, [
+                        'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    ])->deleteFileAfterSend(true);
+                }),
             Action::make('exportar')
                 ->label('Exportar a CSV')
                 ->icon('heroicon-m-arrow-down-tray')
@@ -83,7 +99,7 @@ class VistaGerente extends Page
                             fputcsv($salida, $fila, ';');
                         }
                         fclose($salida);
-                    }, ($this->modo === 'tramite' ? 'procesos_en_tramite_' : 'ordenes_de_compra_').now()->format('Ymd_His').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+                    }, (['tramite' => 'procesos_en_tramite_', 'devueltos' => 'procesos_devueltos_'][$this->modo] ?? 'ordenes_de_compra_').now()->format('Ymd_His').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
                 }),
         ];
     }
@@ -95,9 +111,9 @@ class VistaGerente extends Page
 
         return [
             'modo' => $this->modo,
-            'procesos' => $servicio->procesos($usuario, $this->filtros()),
+            'procesos' => $servicio->procesos($usuario, $this->filtros(), in_array($this->porPagina, [10, 25], true) ? $this->porPagina : 10),
             'cifras' => $servicio->cifras($usuario, $this->filtros()),
-            'opciones' => $servicio->opciones($usuario),
+            'opciones' => $servicio->opciones($usuario, $this->modo),
         ];
     }
 }

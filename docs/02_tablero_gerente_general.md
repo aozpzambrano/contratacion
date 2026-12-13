@@ -28,3 +28,8 @@ Decisiones tomadas (pendientes de confirmar por Gerencia): APROBADO y GENERACION
 - Equivale a las hojas del Excel de precios: MED → Medicamentos, BES → Dispositivos (BES).
 - Filtro «Medicamentos y dispositivos / Medicamentos / Dispositivos (BES)» en: listado de procesos, Tablero Gerente General y Tablero Compras Estratégicas. Los CSV de ambos tableros llevan la columna «Categoría» (en Compras Estratégicas, al final).
 - Bases existentes: `database/sql/actualizaciones/2026_12_09_16p_categoria_producto.sql` agrega la columna y asigna categoría a los procesos sin ella por el formato del CUM (NN-NNN-NNN → BES; otro → MEDICAMENTO); es una suposición revisable desde el formulario.
+
+## Razón de la devolución en «Remitir Informe» (Entrega 16r)
+- Al elegir «Informe de Recomendación de Devolución de Expediente», el formulario de la Comisión Técnica muestra, después de «Otros documentos», el campo obligatorio **Razón de la devolución del expediente** (máx. 2000 caracteres).
+- `ServicioInformeComision::remitir(..., $ofertaGanadoraId, $razonDevolucion)`: sin razón lanza `DomainException` (el proceso no cambia y los temporales se limpian). La razón se guarda como `devoluciones.motivo`, como motivo de la transición `remitir_informe_devolucion` (historial) y en la auditoría. Ya no se usa el texto fijo anterior.
+- Sin cambios de base de datos. El motivo alimenta la alerta «Falta describir el nudo crítico» del Tablero Gerente General y la columna «Motivo de devolución» del Excel.

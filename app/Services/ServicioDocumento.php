@@ -153,6 +153,11 @@ class ServicioDocumento
             return false;
         }
 
+        // El Distributivo no admite versiones sueltas: la distribucion se genera al remitir
+        if ($documento->tipoDocumento->codigo === 'DISTRIBUTIVO') {
+            return false;
+        }
+
         // "Otros documentos": su autor agrega versiones en cualquier etapa en la que pueda subir documentos
         if ($this->esOtrosPropio($documento, $usuario)) {
             return $this->puedeSubir($proceso, $usuario) && in_array($estado, self::ESTADOS_OTROS_PROPIOS, true);
@@ -200,6 +205,8 @@ class ServicioDocumento
         // Fase contractual y ejecucion contractual: se cargan desde los botones de esas fases
         'CONTRATO_ORDEN_COMPRA_LEGALIZADA', 'DESIGNACION_ADMINISTRADOR', 'ACTA_ENTREGA_RECEPCION_PROVISIONAL', 'ACTA_ENTREGA_RECEPCION_DEFINITIVA',
         'DOCUMENTO_ENTREGA', 'SOLICITUD_PAGO', 'DOCUMENTO_GESTION_CONTRATO', 'TERMINACION_CONTRATO',
+        // El Distributivo genera la distribucion por establecimiento: solo se carga al remitir los documentos legalizados
+        'DISTRIBUTIVO',
     ];
 
     /** Estados en los que el autor puede eliminar o versionar su propio "Otros documentos". */

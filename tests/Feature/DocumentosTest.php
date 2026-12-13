@@ -385,11 +385,9 @@ class DocumentosTest extends TestCase
 
         $distributivo = TipoDocumento::where('codigo', 'DISTRIBUTIVO')->firstOrFail();
         $this->assertEqualsCanonicalizing([
-            'application/pdf', 'application/msword', 'application/vnd.ms-excel',
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ], $distributivo->mimesPermitidos());
-        $this->assertSame('PDF, Word o Excel', $distributivo->formatosLegibles());
+        $this->assertSame('Excel', $distributivo->formatosLegibles());
     }
 
     public function test_el_titulo_es_el_nombre_del_archivo_o_el_digitado_o_el_del_tipo(): void

@@ -437,7 +437,7 @@ class CargaDocumentosPrueba
         $this->stats['documentos']++;
 
         // Version 1 con su PDF
-        $versionId = $this->crearVersion($docId, (int) $p['id'], $creador, $titulo, $p, $t['nombre'], $final, $escritos);
+        $versionId = $this->crearVersion($docId, (int) $p['id'], $creador, $titulo, $p, $t['nombre'], $final, $escritos, $tipo === 'DISTRIBUTIVO');
 
         $requiereRevision = (bool) $t['requiere_revision'];
         if ($requiereRevision) {
@@ -483,11 +483,13 @@ class CargaDocumentosPrueba
         $this->legalizacion($versionId, $creador);
     }
 
-    private function crearVersion(int $docId, int $procesoId, int $user, string $titulo, array $p, string $tipoNombre, string $final, array &$escritos): int
+    private function crearVersion(int $docId, int $procesoId, int $user, string $titulo, array $p, string $tipoNombre, string $final, array &$escritos, bool $excel = false): int
     {
         $uuid = self::uuid();
-        $ruta = "procesos/{$procesoId}/documentos/{$docId}/{$uuid}.pdf";
-        $bytes = PdfSimple::generar($titulo, [
+        $ext = $excel ? 'xlsx' : 'pdf';
+        $mime = $excel ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf';
+        $ruta = "procesos/{$procesoId}/documentos/{$docId}/{$uuid}.{$ext}";
+        $bytes = $excel ? $this->distributivoXlsx((int) $p['id']) : PdfSimple::generar($titulo, [
             'Tipo de documento: ' . $tipoNombre,
             'Proceso: ' . ($p['codigo'] ?? '(sin codigo todavia)') . '  [estado del proceso: ' . $p['estado'] . ']',
             'Estado del documento al cargarse: ' . $final,
@@ -506,12 +508,12 @@ class CargaDocumentosPrueba
         }
         $escritos[] = $destino;
 
-        $nombre = preg_replace('/[^A-Za-z0-9_-]+/', '_', $tipoNombre) . '_' . ($p['codigo'] ?? $p['id']) . '.pdf';
+        $nombre = preg_replace('/[^A-Za-z0-9_-]+/', '_', $tipoNombre) . '_' . ($p['codigo'] ?? $p['id']) . '.' . $ext;
         $a = $this->pdo->prepare(
             'INSERT INTO archivos (disco, ruta, nombre_original, nombre_interno, extension, mime, tamano_bytes, hash_sha256, user_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id'
         );
-        $a->execute([$this->disco, $ruta, $nombre, $uuid . '.pdf', 'pdf', 'application/pdf', strlen($bytes), hash('sha256', $bytes), $user]);
+        $a->execute([$this->disco, $ruta, $nombre, $uuid . '.' . $ext, $ext, $mime, strlen($bytes), hash('sha256', $bytes), $user]);
         $archivoId = (int) $a->fetchColumn();
         $this->stats['archivos']++;
 
@@ -519,6 +521,48 @@ class CargaDocumentosPrueba
         $v->execute([$docId, $archivoId, $user, 'Version de prueba']);
 
         return (int) $v->fetchColumn();
+    }
+
+    /**
+     * Distributivo de prueba en Excel (solo admite .xlsx) con el formato del distributivo real: una fila por
+     * item del proceso y establecimiento, con la cantidad dividida en PARCIAL 1 y PARCIAL 2 (la suma es la cantidad requerida).
+     * Los establecimientos son tres de la lista oficial, solo para pruebas.
+     */
+    private function distributivoXlsx(int $procesoId): string
+    {
+        $establecimientos = [
+            ['000101', 'HOSPITAL GENERAL VICENTE CORRAL MOSCOSO', 'AZUAY', 'CUENCA', 'HUAYNA CAPAC', '2', 'HOSPITAL GENERAL'],
+            ['000912', 'HOSPITAL DE ESPECIALIDADES ABEL GILBERT PONTON', 'GUAYAS', 'GUAYAQUIL', 'FEBRES CORDERO', '3', 'HOSPITAL DE ESPECIALIDADES'],
+            ['001781', 'HOSPITAL DE ESPECIALIDADES EUGENIO ESPEJO', 'PICHINCHA', 'DISTRITO METROPOLITANO DE QUITO', 'ITCHIMBIA', '3', 'HOSPITAL DE ESPECIALIDADES'],
+        ];
+        $items = $this->pdo->prepare('SELECT i.cum, i.descripcion, i.cantidad, p.categoria_producto FROM proceso_items i JOIN procesos p ON p.id = i.proceso_id WHERE i.proceso_id = ? ORDER BY i.numero_linea');
+        $items->execute([$procesoId]);
+
+        $filas = [['CUM/CUDIM', 'DESCRIPCIÓN', 'MED/DM', 'UNICODIGO', 'ESTABLECIMIENTO', 'PROVINCIA', 'CANTON', 'PARROQUIA', 'NIVEL', '+TIPO_ENTIDAD',
+            'CANTIDAD REQUERIDA', 'PARCIAL 1', 'PARCIAL 2', 'MODELO DE COMPRA', 'MODELO LOGÍSTICO', 'OBSERVACIONES (CPL)']];
+        foreach ($items->fetchAll(PDO::FETCH_ASSOC) as $it) {
+            $total = max(3, (int) $it['cantidad']);
+            $base = intdiv($total, 3);
+            $partes = [$base, $base, $total - 2 * $base];
+            foreach ($establecimientos as $k => $e) {
+                $p1 = (int) round($partes[$k] * 0.4);
+                $filas[] = [$it['cum'], $it['descripcion'], $it['categoria_producto'] === 'BES' ? 'DM' : 'MED', $e[0], $e[1], $e[2], $e[3], $e[4], $e[5], $e[6],
+                    $partes[$k], $p1, $partes[$k] - $p1, '', '', ''];
+            }
+        }
+
+        $ruta = tempnam(sys_get_temp_dir(), 'dis') . '.xlsx';
+        $writer = new \OpenSpout\Writer\XLSX\Writer();
+        $writer->openToFile($ruta);
+        $writer->getCurrentSheet()->setName('DISTRIBUTIVO');
+        foreach ($filas as $fila) {
+            $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues($fila));
+        }
+        $writer->close();
+        $bytes = (string) file_get_contents($ruta);
+        @unlink($ruta);
+
+        return $bytes;
     }
 
     private function crearRevision(int $versionId, int $revisor, string $resultado): int

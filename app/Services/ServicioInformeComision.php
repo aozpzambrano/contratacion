@@ -61,8 +61,9 @@ class ServicioInformeComision
      * @param  array<string, array{0: string, 1: string}>  $archivos  campo => [ruta temporal, nombre original]
      * @param  array<int, array{0: string, 1: string}>  $otros  "Otros documentos" opcionales: lista de [ruta temporal, nombre original]
      * @param  int|null  $ofertaGanadoraId  obligatoria en el informe de seleccion: oferta de este ciclo elegida como ganadora
+     * @param  string|null  $razonDevolucion  obligatoria en el informe de devolucion: detalle de por que se devuelve el expediente
      */
-    public function remitir(Proceso $proceso, User $usuario, string $tipoInforme, array $archivos, array $otros = [], ?int $ofertaGanadoraId = null): void
+    public function remitir(Proceso $proceso, User $usuario, string $tipoInforme, array $archivos, array $otros = [], ?int $ofertaGanadoraId = null, ?string $razonDevolucion = null): void
     {
         $otros = array_values(array_filter($otros, fn ($a) => ! empty($a[0])));
         $temporales = collect($archivos)->map(fn ($a) => $a[0] ?? '')->merge(array_column($otros, 0))->filter()->values()->all();
@@ -76,6 +77,10 @@ class ServicioInformeComision
                 if (empty($archivos[$campo][0])) {
                     throw new DomainException("Cargue el documento: {$etiqueta} (PDF).");
                 }
+            }
+            $razon = trim((string) $razonDevolucion);
+            if ($tipoInforme === self::DEVOLUCION && $razon === '') {
+                throw new DomainException('Detalle la razón por la que se devuelve el expediente.');
             }
             $tipos = [];
             foreach ($definicion as $campo => [$codigo]) {
@@ -97,7 +102,7 @@ class ServicioInformeComision
             $tipoOtros = $otros === [] ? null : (TipoDocumento::where('codigo', 'OTROS')->where('activo', true)->first()
                 ?? throw new DomainException('El tipo de documento Otros no está disponible.'));
 
-            DB::transaction(function () use ($proceso, $usuario, $tipoInforme, $definicion, $archivos, $tipos, $otros, $tipoOtros, $ofertas, $ofertaGanadoraId) {
+            DB::transaction(function () use ($proceso, $usuario, $tipoInforme, $definicion, $archivos, $tipos, $otros, $tipoOtros, $ofertas, $ofertaGanadoraId, $razon) {
                 $registrados = [];
                 foreach ($definicion as $campo => [$codigo]) {
                     $registrados[$campo] = $this->documentos->registrarLegalizadoDirecto(
@@ -114,7 +119,7 @@ class ServicioInformeComision
 
                 $motivo = null;
                 if ($tipoInforme === self::DEVOLUCION) {
-                    $motivo = 'La Comisión Técnica recomienda la devolución del expediente.';
+                    $motivo = $razon;   // razón que detalla la Comisión Técnica (se muestra como motivo de la devolución)
                     DB::table('devoluciones')->insert([
                         'proceso_id' => $proceso->id,
                         'documento_id' => $registrados['informe']->id,
@@ -138,7 +143,7 @@ class ServicioInformeComision
                     'evento' => 'proceso.informe_comision_remitido',
                     'entidad' => 'procesos',
                     'entidad_id' => $proceso->id,
-                    'valores_nuevos' => json_encode(['tipo' => $tipoInforme, 'documentos' => array_column($definicion, 0), 'otros' => count($otros), 'oferta_ganadora_id' => $ofertaGanadoraId]),
+                    'valores_nuevos' => json_encode(['tipo' => $tipoInforme, 'documentos' => array_column($definicion, 0), 'otros' => count($otros), 'oferta_ganadora_id' => $ofertaGanadoraId, 'razon_devolucion' => $tipoInforme === self::DEVOLUCION ? $razon : null]),
                 ]);
 
                 DB::select('select aplicar_transicion_proceso(?, ?, ?, ?)', [$proceso->id, self::TRANSICIONES[$tipoInforme], $usuario->id, $motivo]);

@@ -57,11 +57,6 @@
                     @foreach ($opciones['responsables'] as $id => $nombre) <option value="{{ $id }}">{{ $nombre }}</option> @endforeach
                 </x-filament::input.select>
             </x-filament::input.wrapper>
-            <x-filament::input.wrapper>
-                <x-filament::input.select wire:model.live="orden">
-                    @foreach ($ordenes as $clave => $nombre) <option value="{{ $clave }}">{{ $nombre }}</option> @endforeach
-                </x-filament::input.select>
-            </x-filament::input.wrapper>
             <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.9rem;">
                 <input type="checkbox" wire:model.live="soloAlertas"> Solo con alertas
             </label>
@@ -99,11 +94,13 @@
                                 @if ($t['categoria'])
                                     <span style="background:rgba(128,128,128,0.18); border-radius:999px; padding:0.05rem 0.55rem; font-size:0.72rem;">{{ $t['categoria'] === 'BES' ? 'Dispositivo' : 'Medicamento' }}</span>
                                 @endif
-                                <span style="background:rgba(128,128,128,0.18); border-radius:999px; padding:0.05rem 0.55rem; font-size:0.72rem;">{{ $t['estado'] }}</span>
                             </div>
                             <div style="font-size:0.72rem; opacity:0.65; margin-top:0.35rem;">
                                 {{ $t['proceso'] ?? 'Sin código' }} · {{ $t['responsable'] ?? 'Sin analista' }} · {{ $t['dias'] }} d en el estado
                             </div>
+                            @if ($clave === 'comprado')
+                                <div style="font-size:0.75rem; margin-top:0.35rem;"><strong>Administrador de contrato:</strong> {{ $t['administrador'] ?? 'Aún no designado' }}</div>
+                            @endif
                             @if ($t['motivo'])
                                 <div style="font-size:0.75rem; margin-top:0.35rem; border-left:3px solid {{ $c['color'] }}; padding-left:0.4rem;">{{ \Illuminate\Support\Str::limit($t['motivo'], 110) }}</div>
                             @endif
@@ -114,10 +111,12 @@
                     @empty
                         <div style="font-size:0.85rem; opacity:0.6; padding:0.5rem;">Sin ítems con estos filtros.</div>
                     @endforelse
-                    @if ($c['visibles'] > count($c['tarjetas']))
-                        <div style="font-size:0.78rem; opacity:0.7; text-align:center;">Se muestran {{ count($c['tarjetas']) }} de {{ $c['visibles'] }}. Use los filtros o exporte a CSV.</div>
-                    @endif
                 </div>
+                @if ($c['paginador']->total() > 10)
+                    <div style="margin-top:0.6rem;">
+                        <x-filament::pagination :paginator="$c['paginador']" :page-options="[10, 25]" current-page-option-property="porPagina" />
+                    </div>
+                @endif
             </div>
         @endforeach
     </div>

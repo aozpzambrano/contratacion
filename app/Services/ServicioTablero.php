@@ -39,9 +39,7 @@ class ServicioTablero
     /** Estados devueltos que ya no esperan ninguna accion (no se marcan como detenidos). */
     private const SIN_ALERTA_DE_TIEMPO = ['CIERRE'];
 
-    /** Maximo de tarjetas dibujadas por columna (los totales cuentan todas). */
-    public const MAXIMO_TARJETAS = 150;
-
+    /** Criterios de orden del servicio (la pantalla usa siempre 'ranking'). */
     public const ORDENES = [
         'ranking' => 'Orden: ranking',
         'recientes' => 'Más recientes',
@@ -122,6 +120,8 @@ class ServicioTablero
              e.codigo as estado_codigo, e.nombre as estado,
              (select u.name from users u where u.id = '.self::RESPONSABLE_ID.') as responsable,
              (select d.motivo from devoluciones d where d.proceso_id = p.id order by d.id desc limit 1) as motivo,
+             (select oc.administrador_nombre from ordenes_compra oc join oferta_items oi on oi.oferta_id = oc.oferta_id
+               where oc.proceso_id = p.id and oi.proceso_item_id = pi.id order by oc.id limit 1) as administrador,
              coalesce((select max(h.created_at) from historial_estados_proceso h where h.proceso_id = p.id), p.created_at) as entro_en_estado'
         )->get();
 
@@ -152,6 +152,7 @@ class ServicioTablero
                 'estado' => $f->estado,
                 'responsable' => $f->responsable,
                 'motivo' => $columna === 'devuelto' ? $f->motivo : null,
+                'administrador' => $columna === 'comprado' ? ($f->administrador ?: null) : null,
                 'dias' => $diasSin,
                 'alerta' => $alerta,
                 'columna' => $columna,
@@ -176,7 +177,7 @@ class ServicioTablero
                 'total' => count($todas),
                 'visibles' => count($lista),
                 'porcentaje' => $total > 0 ? (int) round(100 * count($todas) / $total) : 0,
-                'tarjetas' => array_slice($lista, 0, self::MAXIMO_TARJETAS),
+                'tarjetas' => $lista,   // todas; la pagina las pagina por columna
             ];
         }
 

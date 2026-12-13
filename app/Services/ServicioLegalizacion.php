@@ -87,11 +87,17 @@ class ServicioLegalizacion
      * @param  array{0: string, 1: string}  $memorando  [ruta temporal, nombre original]
      * @param  array<int, int|string>  $horas  horas de cada publicacion, en orden (la cantidad = numero de publicaciones)
      * @param  array<int, array<int, array{0: string, 1: string}>>  $adicionales  por id de tipo de documento: lista de [ruta temporal, nombre original]
-     * @param  array<int, array{0: string, 1: string}>  $distributivos  uno o varios archivos (PDF, Word o Excel) del tipo Distributivo; obligatorio si el proceso aun no tiene uno
+     * @param  array<int, array{0: string, 1: string}>  $distributivos  uno o varios archivos Excel (.xlsx) del tipo Distributivo, uno por item; se validan completos y generan la distribucion por establecimiento; obligatorio si el proceso aun no tiene uno
      * @param  array{0?: string, 1?: string}  $personal  "Personal para designacion": un solo archivo PDF, Word o Excel; obligatorio en cada remision y en cada reapertura, como el memorando
      */
     public function remitir(Proceso $proceso, User $usuario, array $legalizados, array $memorando, string $numeroMemorando, array $horas, array $adicionales = [], array $distributivos = [], array $personal = []): void
     {
+        // Todo archivo del tipo Distributivo se trata igual (se valida y genera la distribucion), llegue por su campo o como adicional
+        $tipoDistributivoId = TipoDocumento::where('codigo', self::TIPO_DISTRIBUTIVO)->value('id');
+        if ($tipoDistributivoId && isset($adicionales[$tipoDistributivoId])) {
+            $distributivos = array_merge($distributivos, $adicionales[$tipoDistributivoId]);
+            unset($adicionales[$tipoDistributivoId]);
+        }
         $temporales = array_merge(
             [$personal[0] ?? ''],
             array_column($legalizados, 0),
@@ -128,7 +134,15 @@ class ServicioLegalizacion
             $tipoMemorando = TipoDocumento::where('codigo', self::TIPO_MEMORANDO)->where('activo', true)->first()
                 ?? throw new DomainException('El tipo de documento "Memorando de solicitud de publicación" no está disponible.');
 
-            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $adicionales, $distributivos, $personal, $sinMemorando) {
+            // Distributivo: se lee y valida TODO el Excel antes de guardar nada; si algo no cuadra se rechaza completo
+            $distribuciones = [];
+            if ($distributivos !== []) {
+                $tipoDistributivo = TipoDocumento::where('codigo', self::TIPO_DISTRIBUTIVO)->where('activo', true)->first()
+                    ?? throw new DomainException('El tipo de documento "Distributivo" no está disponible.');
+                $distribuciones = app(ServicioDistribucion::class)->analizar($proceso, $distributivos, $tipoDistributivo);
+            }
+
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $adicionales, $distributivos, $distribuciones, $personal, $sinMemorando) {
                 // Reapertura: los datos del ciclo anterior quedan en el historial y se abre el ciclo nuevo
                 if ($transicion->codigo === self::REABRIR) {
                     $transicion = $this->abrirNuevoCiclo($proceso, $usuario, $transicion);
@@ -157,13 +171,15 @@ class ServicioLegalizacion
                     }
                 }
 
-                // Distributivo: uno o varios archivos PDF, Word o Excel (sin legalizacion)
+                // Distributivo: uno o varios archivos Excel, uno por item (sin legalizacion)
                 if ($distributivos !== []) {
                     $tipoDistributivo = TipoDocumento::where('codigo', self::TIPO_DISTRIBUTIVO)->where('activo', true)->first()
                         ?? throw new DomainException('El tipo de documento "Distributivo" no está disponible.');
-                    foreach ($distributivos as [$ruta, $nombre]) {
+                    foreach (array_values($distributivos) as $i => [$ruta, $nombre]) {
                         $doc = $this->documentos->guardarInterno($proceso, $tipoDistributivo, null, $ruta, $nombre ?: basename($ruta), null, $usuario);
                         DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
+                        // la distribucion por establecimiento (y sus parciales) se genera del Excel
+                        app(ServicioDistribucion::class)->registrar($proceso, $doc, $distribuciones[$i], $usuario);
                     }
                 }
 

@@ -1,25 +1,33 @@
 <x-filament-panels::page>
-    {{-- Selector: con orden de compra / en trámite (sin orden) --}}
+    {{-- Selector: con orden de compra / en trámite / devueltos --}}
     <div style="display:flex; flex-wrap:wrap; gap:0.5rem;">
         <x-filament::button type="button" :color="$modo === 'orden' ? 'primary' : 'gray'" wire:click="cambiarModo('orden')">Con orden de compra</x-filament::button>
-        <x-filament::button type="button" :color="$modo === 'tramite' ? 'primary' : 'gray'" wire:click="cambiarModo('tramite')">En trámite y devueltos (sin orden de compra)</x-filament::button>
+        <x-filament::button type="button" :color="$modo === 'tramite' ? 'primary' : 'gray'" wire:click="cambiarModo('tramite')">En trámite</x-filament::button>
+        <x-filament::button type="button" :color="$modo === 'devueltos' ? 'primary' : 'gray'" wire:click="cambiarModo('devueltos')">Devueltos</x-filament::button>
     </div>
 
     {{-- Cifras globales (de los procesos filtrados) --}}
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:1rem;">
-        @if ($modo === 'tramite')
+        @if ($modo !== 'orden')
             <x-filament::section>
-                <div style="font-size:0.85rem; opacity:0.7;">Procesos en trámite</div>
+                <div style="font-size:0.85rem; opacity:0.7;">{{ $modo === 'devueltos' ? 'Procesos devueltos' : 'Procesos en trámite' }}</div>
                 <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['procesos'] }}</div>
             </x-filament::section>
             <x-filament::section>
                 <div style="font-size:0.85rem; opacity:0.7;">Ítems</div>
                 <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['items'] }}</div>
             </x-filament::section>
-            <x-filament::section>
-                <div style="font-size:0.85rem; opacity:0.7;">Con proveedor ya seleccionado</div>
-                <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['con_proveedor'] }}</div>
-            </x-filament::section>
+            @if ($modo === 'devueltos')
+                <x-filament::section>
+                    <div style="font-size:0.85rem; opacity:0.7;">Sin razón registrada</div>
+                    <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['sin_razon'] }}</div>
+                </x-filament::section>
+            @else
+                <x-filament::section>
+                    <div style="font-size:0.85rem; opacity:0.7;">Con proveedor ya seleccionado</div>
+                    <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['con_proveedor'] }}</div>
+                </x-filament::section>
+            @endif
         @else
             <x-filament::section>
                 <div style="font-size:0.85rem; opacity:0.7;">Procesos con orden de compra</div>
@@ -93,12 +101,25 @@
         <x-filament::section wire:key="proceso-{{ $modo }}-{{ $p->id }}">
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:0.5rem 1.5rem; font-size:0.9rem;">
                 <div style="grid-column:1 / -1;"><strong>Objeto de la contratación:</strong> {{ $p->objeto }}</div>
-                @if ($modo === 'tramite')
+                @if ($modo !== 'orden')
                     <div><strong>Código del proceso:</strong> {{ $p->codigo ?? 'Sin código' }}</div>
                     <div><strong>Estado:</strong> {{ $p->estado }}</div>
                     <div><strong>Días en el estado:</strong> {{ $p->dias }}</div>
                     <div><strong>Analista:</strong> {{ $p->analista ?? 'Sin analista' }}</div>
-                    <div><strong>Proveedor seleccionado:</strong> {{ $p->proveedor ?? 'Aún no seleccionado' }}</div>
+                    @if ($modo === 'devueltos')
+                        @if ($p->fecha_devolucion)
+                            <div><strong>Fecha de la devolución:</strong> {{ \Carbon\Carbon::parse($p->fecha_devolucion)->format('d/m/Y H:i') }}</div>
+                        @endif
+                        <div style="grid-column:1 / -1;"><strong>Razón de la devolución:</strong>
+                            @if (filled($p->razon_devolucion))
+                                {{ $p->razon_devolucion }}
+                            @else
+                                <span style="color:#b45309;">Sin razón registrada</span>
+                            @endif
+                        </div>
+                    @else
+                        <div><strong>Proveedor seleccionado:</strong> {{ $p->proveedor ?? 'Aún no seleccionado' }}</div>
+                    @endif
                 @else
                     <div><strong>Número de la orden de compra:</strong> {{ $p->numero_orden }}</div>
                     <div><strong>Fecha de la orden de compra:</strong> {{ \Carbon\Carbon::parse($p->fecha_orden)->format('d/m/Y') }}</div>
@@ -132,10 +153,10 @@
             </table>
         </x-filament::section>
     @empty
-        <x-filament::section><div style="opacity:0.7;">{{ $modo === 'tramite' ? 'No hay procesos en trámite para los filtros indicados.' : 'No hay procesos con orden de compra para los filtros indicados.' }}</div></x-filament::section>
+        <x-filament::section><div style="opacity:0.7;">{{ ['tramite' => 'No hay procesos en trámite para los filtros indicados.', 'devueltos' => 'No hay procesos devueltos para los filtros indicados.'][$modo] ?? 'No hay procesos con orden de compra para los filtros indicados.' }}</div></x-filament::section>
     @endforelse
 
-    @if ($procesos->hasPages())
-        <x-filament::pagination :paginator="$procesos" />
+    @if ($procesos->total() > 10)
+        <x-filament::pagination :paginator="$procesos" :page-options="[10, 25]" current-page-option-property="porPagina" />
     @endif
 </x-filament-panels::page>

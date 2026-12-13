@@ -6,6 +6,7 @@ use App\Filament\Resources\Procesos\Pages\CreateProceso;
 use App\Filament\Resources\Procesos\Pages\EditProceso;
 use App\Filament\Resources\Procesos\Pages\ListProcesos;
 use App\Filament\Resources\Procesos\Pages\ViewProceso;
+use App\Filament\Resources\Procesos\RelationManagers\DistribucionRelationManager;
 use App\Filament\Resources\Procesos\RelationManagers\DocumentosRelationManager;
 use App\Filament\Resources\Procesos\RelationManagers\HistorialRelationManager;
 use App\Filament\Resources\Procesos\Schemas\ProcesoForm;
@@ -61,7 +62,7 @@ class ProcesoResource extends Resource
 
     public static function getRelations(): array
     {
-        return [DocumentosRelationManager::class, HistorialRelationManager::class];
+        return [DocumentosRelationManager::class, DistribucionRelationManager::class, HistorialRelationManager::class];
     }
 
     public static function getPages(): array

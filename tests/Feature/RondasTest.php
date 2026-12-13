@@ -229,31 +229,52 @@ class RondasTest extends TestCase
             ->assertDontSee('Memorando de solicitud de publicación (PDF)');
     }
 
-    public function test_no_se_registra_el_memorando_si_hay_procesos_del_tipo_sin_legalizar(): void
+    public function test_el_memorando_se_registra_con_procesos_pendientes_solo_si_el_jefe_lo_confirma(): void
     {
         $listo = $this->procesoListo($this->ronda);
         $falta = $this->procesoListo($this->ronda, 'Aun sin remitir', false); // Para legalizar
 
-        $mensaje = $this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id);
-        $this->assertStringContainsString('No todos los procesos de este tipo están en estado «Legalizado»', $mensaje);
+        // Aviso: lista los procesos que quedan fuera con su estado
+        $mensaje = $this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id, [$listo->id]);
+        $this->assertStringContainsString('Quedan 1 proceso(s)', $mensaje);
         $this->assertStringContainsString("N.° {$falta->id}", $mensaje);
+        $this->assertStringContainsString($falta->estadoProceso->nombre, $mensaje);
+        $this->assertNull($this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id, [$listo->id, $falta->id]));
 
+        // Sin confirmar no se registra nada
         try {
             $this->registrar([$listo->id]);
-            $this->fail('Debio bloquear el memorando');
+            $this->fail('Debio pedir la confirmacion');
         } catch (DomainException $e) {
-            $this->assertStringContainsString('hasta que todos los procesos estén «Legalizado»', $e->getMessage());
+            $this->assertStringContainsString('Confirme para registrar el memorando', $e->getMessage());
         }
         $this->assertSame(0, DB::table('solicitudes_publicacion_ronda')->count());
-        // la accion sigue visible para el jefe: asi ve el aviso
+
+        // Confirmado: se registra solo para el proceso marcado; el otro sigue pendiente y sin memorando
+        $this->rondas->registrarSolicitud($this->ronda, $listo->tipo_proceso_id, $this->jefe, [$listo->id], $this->pdfTemporal('memorando.pdf'), 'AIL-RONDA-001-M', [24, 48], true);
+        $this->assertSame([$listo->id], DB::table('solicitud_ronda_procesos')->pluck('proceso_id')->map(fn ($i) => (int) $i)->all());
+        $this->assertSame(0, DB::table('solicitudes_publicacion')->where('proceso_id', $falta->id)->count());
+        $this->assertSame('PARA_LEGALIZAR', $falta->fresh()->estadoProceso->codigo);
+
+        // Cuando el pendiente se legaliza, entra en otro memorando de la misma ronda y tipo
+        $this->remitirLegalizados($falta->fresh(), $this->unidad, [], '', [], [], true);
+        $this->assertNull($this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id, [$falta->id]));
+        $this->registrar([$falta->id], null, [24], 'AIL-RONDA-001-M2');
+        $this->assertSame(2, DB::table('solicitud_ronda_procesos')->count());
+        $this->assertSame(2, DB::table('solicitudes_publicacion_ronda')->count());
+    }
+
+    public function test_el_aviso_tambien_cuenta_los_legalizados_que_no_se_marcaron(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $b = $this->procesoListo($this->ronda, 'Otro legalizado');
+
+        $mensaje = $this->rondas->mensajePendientes($this->ronda, $this->jefe, $a->tipo_proceso_id, [$a->id]);
+        $this->assertStringContainsString("N.° {$b->id}", $mensaje);
+        $this->assertNull($this->rondas->mensajePendientes($this->ronda, $this->jefe, $a->tipo_proceso_id, [$a->id, $b->id]));
+
         $this->actingAs($this->jefe);
         Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])->assertActionVisible('registrar_solicitud');
-
-        // cuando el que faltaba remite, ya se puede
-        $this->remitirLegalizados($falta->fresh(), $this->unidad, [], '', [], [], true);
-        $this->assertNull($this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id));
-        $this->registrar([$listo->id, $falta->id]);
-        $this->assertSame(2, DB::table('solicitud_ronda_procesos')->count());
     }
 
     public function test_con_el_memorando_registrado_la_ronda_se_cierra_para_ese_tipo(): void

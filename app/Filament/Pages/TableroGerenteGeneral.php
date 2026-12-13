@@ -5,10 +5,14 @@ namespace App\Filament\Pages;
 use App\Services\ServicioTablero;
 use Filament\Actions\Action;
 use Filament\Pages\Page;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Livewire\WithPagination;
 
 /** Tablero Gerente General: items por columna (En contratación, Certificación, Devuelto, Comprado). Solo lectura. */
 class TableroGerenteGeneral extends Page
 {
+    use WithPagination;
+
     protected static ?string $slug = 'tablero-gerente-general';
 
     protected static ?string $title = 'Tablero Gerente General';
@@ -29,7 +33,8 @@ class TableroGerenteGeneral extends Page
 
     public ?string $texto = null;
 
-    public string $orden = 'ranking';
+    /** Tarjetas por página en cada columna (10 o 25). */
+    public int $porPagina = 10;
 
     public bool $soloAlertas = false;
 
@@ -38,17 +43,30 @@ class TableroGerenteGeneral extends Page
         return app(ServicioTablero::class)->puedeVer(auth()->user());
     }
 
+    public function updated($propiedad): void
+    {
+        if (! str_starts_with((string) $propiedad, 'paginators')) {
+            $this->volverALaPrimeraPagina();
+        }
+    }
+
     public function limpiar(): void
     {
         $this->reset('ronda', 'tipo', 'categoria', 'responsable', 'texto', 'soloAlertas');
-        $this->orden = 'ranking';
+        $this->volverALaPrimeraPagina();
+    }
+
+    private function volverALaPrimeraPagina(): void
+    {
+        foreach (array_keys(ServicioTablero::COLUMNAS) as $clave) {
+            $this->resetPage('pagina_'.$clave);
+        }
     }
 
     private function filtros(): array
     {
         return [
             'ronda' => $this->ronda, 'tipo' => $this->tipo, 'categoria' => $this->categoria, 'responsable' => $this->responsable, 'texto' => $this->texto,
-            'orden' => array_key_exists($this->orden, ServicioTablero::ORDENES) ? $this->orden : 'ranking',
             'solo_alertas' => $this->soloAlertas,
         ];
     }
@@ -79,10 +97,24 @@ class TableroGerenteGeneral extends Page
         $servicio = app(ServicioTablero::class);
         $usuario = auth()->user();
 
+        $datos = $servicio->tablero($usuario, $this->filtros());
+        $porPagina = in_array($this->porPagina, [10, 25], true) ? $this->porPagina : 10;
+
+        // Cada columna se pagina por separado (parámetro de página «pagina_<columna>»)
+        foreach ($datos['columnas'] as $clave => &$columna) {
+            $nombre = 'pagina_'.$clave;
+            $total = count($columna['tarjetas']);
+            $pagina = max(1, min($this->getPage($nombre), (int) ceil($total / $porPagina)));
+            $columna['paginador'] = new LengthAwarePaginator(
+                array_slice($columna['tarjetas'], ($pagina - 1) * $porPagina, $porPagina), $total, $porPagina, $pagina, ['pageName' => $nombre]
+            );
+            $columna['tarjetas'] = $columna['paginador']->items();
+        }
+        unset($columna);
+
         return [
-            'datos' => $servicio->tablero($usuario, $this->filtros()),
+            'datos' => $datos,
             'opciones' => $servicio->opciones($usuario),
-            'ordenes' => ServicioTablero::ORDENES,
             'corte' => now()->format('Y-m-d'),
         ];
     }

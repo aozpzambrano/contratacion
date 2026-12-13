@@ -542,20 +542,16 @@ class ViewProceso extends ViewRecord
         $adicionales = app(ServicioLegalizacion::class)->tiposAdicionalesPendientes($proceso);
         $distributivoPendiente = $adicionales->contains('codigo', ServicioLegalizacion::TIPO_DISTRIBUTIVO);
 
-        // Distributivo: uno o varios archivos PDF, Word o Excel (obligatorio mientras el proceso no tenga uno)
+        // Distributivo: uno o varios archivos Excel (.xlsx), uno por item (obligatorio mientras el proceso no tenga uno)
+        $mimesDistributivo = \App\Models\TipoDocumento::where('codigo', ServicioLegalizacion::TIPO_DISTRIBUTIVO)->first()?->mimesPermitidos()
+            ?: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
         $campos[] = FileUpload::make('distributivo')
-            ->label('Distributivo (PDF, Word o Excel; puede adjuntar varios)')
+            ->label('Distributivo (Excel .xlsx; un archivo por ítem, puede adjuntar varios)')
             ->visible(! $reapertura || $distributivoPendiente)
             ->disk(ServicioDocumento::DISCO)
             ->directory('temporal')
             ->visibility('private')
-            ->acceptedFileTypes([
-                'application/pdf',
-                'application/msword',
-                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                'application/vnd.ms-excel',
-                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            ])
+            ->acceptedFileTypes($mimesDistributivo)
             ->multiple()
             ->storeFileNamesIn('nombre_distributivo')
             ->required($distributivoPendiente);
@@ -1182,6 +1178,7 @@ class ViewProceso extends ViewRecord
     private function accionRemitirInforme(Proceso $proceso, User $usuario): Action
     {
         $esSeleccion = fn (Get $get): bool => $get('tipo_informe') === ServicioInformeComision::SELECCION;
+        $esDevolucion = fn (Get $get): bool => $get('tipo_informe') === ServicioInformeComision::DEVOLUCION;
         $hayTipo = fn (Get $get): bool => in_array($get('tipo_informe'), [ServicioInformeComision::DEVOLUCION, ServicioInformeComision::SELECCION], true);
 
         return Action::make('remitir_informe')
@@ -1230,6 +1227,13 @@ class ViewProceso extends ViewRecord
                     ->multiple()
                     ->storeFileNamesIn('nombre_otros')
                     ->visible($hayTipo),
+                Textarea::make('razon_devolucion')
+                    ->label('Razón de la devolución del expediente')
+                    ->helperText('Detalle por qué la Comisión Técnica recomienda devolver el expediente, además de la documentación cargada.')
+                    ->rows(4)
+                    ->maxLength(2000)
+                    ->visible($esDevolucion)
+                    ->required($esDevolucion),
             ])
             ->action(function (array $data) use ($proceso, $usuario) {
                 $archivo = fn (string $campo): array => [$this->rutaSubida($data[$campo] ?? null), $this->rutaSubida($data['nombre_'.$campo] ?? ($data[$campo] ?? null))];
@@ -1247,7 +1251,7 @@ class ViewProceso extends ViewRecord
                     $otros[] = [(string) $ruta, (string) ($nombresOtros[$ruta] ?? basename((string) $ruta))];
                 }
 
-                $this->ejecutar(fn () => app(ServicioInformeComision::class)->remitir($proceso, $usuario, $tipo, $archivos, $otros, isset($data['oferta_ganadora_id']) ? (int) $data['oferta_ganadora_id'] : null), 'Informe remitido');
+                $this->ejecutar(fn () => app(ServicioInformeComision::class)->remitir($proceso, $usuario, $tipo, $archivos, $otros, isset($data['oferta_ganadora_id']) ? (int) $data['oferta_ganadora_id'] : null, $data['razon_devolucion'] ?? null), 'Informe remitido');
             });
     }
 
@@ -1337,7 +1341,7 @@ class ViewProceso extends ViewRecord
         try {
             $accion();
         } catch (DomainException $e) {
-            Notification::make()->title('No se pudo completar la acción')->body($e->getMessage())->danger()->send();
+            Notification::make()->title('No se pudo completar la acción')->body(new \Illuminate\Support\HtmlString(nl2br(e($e->getMessage()))))->danger()->persistent()->send();
 
             return;
         }

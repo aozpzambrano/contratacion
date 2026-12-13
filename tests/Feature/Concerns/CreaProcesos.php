@@ -107,6 +107,67 @@ trait CreaProcesos
         return [$ruta, $nombre];
     }
 
+    /** Excel (.xlsx real) con las filas dadas, en el disco temporal: devuelve [ruta, nombre original]. */
+    private function xlsxTemporal(array $filas, string $nombre = 'distributivo.xlsx'): array
+    {
+        $local = tempnam(sys_get_temp_dir(), 'xl').'.xlsx';
+        $escritor = new \OpenSpout\Writer\XLSX\Writer;
+        $escritor->openToFile($local);
+        foreach ($filas as $fila) {
+            $escritor->addRow(\OpenSpout\Common\Entity\Row::fromValues($fila));
+        }
+        $escritor->close();
+        $ruta = 'temporal/'.Str::uuid().'.tmp';
+        Storage::disk(ServicioDocumento::DISCO)->put($ruta, (string) file_get_contents($local));
+        @unlink($local);
+
+        return [$ruta, $nombre];
+    }
+
+    /** Dos establecimientos del catalogo para las pruebas (codigos T0001 y T0002). */
+    private function establecimientosPrueba(): void
+    {
+        foreach ([['T0001', 'HOSPITAL DE PRUEBA UNO'], ['T0002', 'CENTRO DE SALUD DE PRUEBA DOS']] as [$codigo, $entidad]) {
+            DB::table('establecimientos')->insertOrIgnore([
+                'codigo' => $codigo, 'entidad' => $entidad, 'nivel' => 1, 'tipologia' => 'CENTRO DE SALUD',
+                'provincia' => 'PICHINCHA', 'canton' => 'QUITO', 'parroquia' => 'CENTRO',
+            ]);
+        }
+    }
+
+    /** Item del proceso con ese CUM (o el primero); si no existe lo crea. */
+    private function itemDelProceso(Proceso $p, ?string $cum = null, int $cantidad = 100): object
+    {
+        $consulta = DB::table('proceso_items')->where('proceso_id', $p->id);
+        $item = $cum === null ? (clone $consulta)->orderBy('numero_linea')->first() : (clone $consulta)->where('cum', $cum)->first();
+        if ($item) {
+            return $item;
+        }
+        $cum ??= 'CUM-DIS-1';
+        $id = DB::table('proceso_items')->insertGetId([
+            'proceso_id' => $p->id, 'numero_linea' => (int) DB::table('proceso_items')->where('proceso_id', $p->id)->max('numero_linea') + 1,
+            'cum' => $cum, 'descripcion' => 'Item de prueba '.$cum, 'cantidad' => $cantidad,
+        ]);
+
+        return DB::table('proceso_items')->find($id);
+    }
+
+    /** Distributivo valido del item (Excel real: la cantidad repartida entre dos establecimientos y en dos parciales). */
+    private function distributivoTemporal(Proceso $p, ?string $cum = null, string $nombre = 'distributivo.xlsx'): array
+    {
+        $this->establecimientosPrueba();
+        $item = $this->itemDelProceso($p, $cum);
+        $cantidad = (int) $item->cantidad;
+        $reparto = $cantidad >= 2 ? ['T0001' => intdiv($cantidad, 2), 'T0002' => $cantidad - intdiv($cantidad, 2)] : ['T0001' => $cantidad];
+        $filas = [['CUM/CUDIM', 'DESCRIPCIÓN', 'MED/DM', 'UNICODIGO', 'ESTABLECIMIENTO', 'CANTIDAD REQUERIDA', 'PARCIAL 1', 'PARCIAL 2']];
+        foreach ($reparto as $codigo => $x) {
+            $p1 = (int) round($x * 0.4);
+            $filas[] = [$item->cum, $item->descripcion, 'MED', $codigo, 'ESTABLECIMIENTO', $x, $p1, $x - $p1];
+        }
+
+        return $this->xlsxTemporal($filas, $nombre);
+    }
+
     /**
      * La unidad requirente remite los documentos legalizados (PARA_LEGALIZAR): PDF firmados de lo que falta
      * legalizar, memorando y datos de la solicitud (o sin ellos con $sinMemorando: los registra el Jefe de Compras por ronda). Requiere Storage::fake del disco "documentos".
@@ -124,7 +185,8 @@ trait CreaProcesos
             if ($tipo->codigo === 'DISTRIBUTIVO' && $distributivos !== []) {
                 continue; // el Distributivo se entrega por su propio campo
             }
-            $adicionales[$tipo->id] = [$this->pdfTemporal($tipo->codigo.'_1.pdf')];
+            // el Distributivo es un Excel real (genera la distribucion por establecimiento); los demas tipos, PDF
+            $adicionales[$tipo->id] = [$tipo->codigo === 'DISTRIBUTIVO' ? $this->distributivoTemporal($p, null, 'DISTRIBUTIVO_1.xlsx') : $this->pdfTemporal($tipo->codigo.'_1.pdf')];
             if ($tipo->codigo === 'FICHAS_TECNICAS') {
                 $adicionales[$tipo->id][] = $this->pdfTemporal($tipo->codigo.'_2.pdf');
             }
