@@ -29,7 +29,7 @@ class ProcesoForm
                         ->required(),
                     Select::make('ronda_id')
                         ->label('Ronda')
-                        ->helperText('Ronda (convenio) a la que pertenece el proceso. Si Compras ya registró el memorando de solicitud de publicación de la ronda para este tipo de proceso, la ronda ya no se ofrece.')
+                        ->helperText('Ronda de compras: Transferencia de recursos del Ministerio de Salud Pública mediante convenio específico.')
                         ->required()
                         ->relationship('ronda', 'nombre', fn ($query, Get $get) => $query
                             ->where('activa', true)
