@@ -120,7 +120,7 @@ class ProcesoInfolist
                         TextEntry::make('ordenCompra.tramite_pago_estado')->label('Trámite de pago')
                             ->formatStateUsing(fn ($state, $record) => self::estadoConObservacion('tramite_pago', $record))
                             ->visible(fn ($record) => $record->ordenCompra !== null),
-                        TextEntry::make('categoria_producto')->label('Medicamentos / Dispositivos (BES)')->badge()
+                        TextEntry::make('categoria_producto')->label(\App\Models\Proceso::ETIQUETA_CATEGORIA)->badge()
                             ->formatStateUsing(fn ($state) => \App\Models\Proceso::CATEGORIAS_LARGO[$state] ?? $state)->placeholder('-'),
                         TextEntry::make('codigo_cpc')->label('Código CPC')->placeholder('-'),
                         TextEntry::make('creador.name')->label('Creado por'),

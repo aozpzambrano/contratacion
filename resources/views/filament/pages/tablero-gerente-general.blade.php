@@ -40,7 +40,7 @@
             </x-filament::input.wrapper>
             <x-filament::input.wrapper>
                 <x-filament::input.select wire:model.live="categoria">
-                    <option value="">Medicamentos y dispositivos</option>
+                    <option value="">Medicamentos y Dispositivos (BES)</option>
                     @foreach ($opciones['categorias'] as $codigo => $nombre) <option value="{{ $codigo }}">{{ $nombre }}</option> @endforeach
                 </x-filament::input.select>
             </x-filament::input.wrapper>

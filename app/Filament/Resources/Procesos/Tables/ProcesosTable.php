@@ -30,7 +30,7 @@ class ProcesosTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
-                SelectFilter::make('categoria_producto')->label('Medicamentos / Dispositivos (BES)')
+                SelectFilter::make('categoria_producto')->label(\App\Models\Proceso::ETIQUETA_CATEGORIA)
                     ->options(\App\Models\Proceso::CATEGORIAS),
                 SelectFilter::make('estado_macro_id')->label('Fase')
                     ->options(fn () => EstadoMacro::orderBy('orden')->pluck('nombre', 'id')->all()),

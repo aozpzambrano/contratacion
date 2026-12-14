@@ -24,17 +24,17 @@ class Proceso extends Model
         'tipo_proceso_id', 'objeto_contratacion', 'codigo_cpc', 'categoria_producto', 'observacion', 'ronda_id',
     ];
 
+    /** Titulo del campo (formularios, filtros y fichas) de la categoria del producto. */
+    public const ETIQUETA_CATEGORIA = 'Medicamentos y Dispositivos (BES)';
+
     /** Categoria del producto (columna categoria_producto): codigo => nombre. */
     public const CATEGORIAS = [
         'MEDICAMENTO' => 'Medicamentos',
         'BES' => 'Dispositivos (BES)',
     ];
 
-    /** Nombre largo de cada categoria (formularios y fichas). */
-    public const CATEGORIAS_LARGO = [
-        'MEDICAMENTO' => 'Medicamentos',
-        'BES' => 'Bienes estratégicos de salud (Dispositivos)',
-    ];
+    /** Nombre de cada categoria en formularios y fichas (el mismo que en listados y filtros). */
+    public const CATEGORIAS_LARGO = self::CATEGORIAS;
 
     /** Roles que ven todos los procesos. El resto ve solo los asignados (y la unidad requirente, los que creo). */
     public const ROLES_VEN_TODOS = ['ADMIN', 'CONSULTA', 'COMPRAS_JEFE'];

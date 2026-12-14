@@ -20,7 +20,10 @@ use Throwable;
  * Carga masiva que actualiza el estado y los datos de las entregas (establecimiento + parcial) de la distribucion, tomando
  * como base el distributivo inicial. Cada etapa tiene su Excel y su PDF legalizado (el Excel actualiza los registros; el PDF
  * queda como respaldo documental en el expediente):
- *   orden de distribucion: Por recibir -> En transito (lote, fecha de entrega y fecha de vencimiento del lote).
+ *   orden de distribucion: Por recibir -> En transito (lote, fecha de entrega y fecha de vencimiento del lote; PDF legalizado obligatorio).
+ *   fechas reales de entrega: En transito -> Entregado (lote, fecha real de entrega y fecha de vencimiento del lote, que
+ *   reemplazan a los anteriores; el PDF de respaldo es opcional).
+ *   acta de liberacion: Entregado -> Liberado (las filas listadas son las liberadas; una o varias actas PDF legalizadas obligatorias).
  *
  * Reglas: el archivo se valida COMPLETO antes de guardar nada. Columnas fijas obligatorias: CUM/CUDIM, DESCRIPCION, MED/DM,
  * UNICODIGO, ESTABLECIMIENTO, PROVINCIA, CANTON, PARROQUIA, NIVEL, TIPO_ENTIDAD y CANTIDAD REQUERIDA (mas PARCIAL, que puede
@@ -31,6 +34,10 @@ use Throwable;
 class ServicioCargaEntregas
 {
     public const ETAPA_ORDEN = 'orden';
+
+    public const ETAPA_REAL = 'real';
+
+    public const ETAPA_LIBERACION = 'liberacion';
 
     public const MAX_ERRORES = 20;
 
@@ -45,6 +52,42 @@ class ServicioCargaEntregas
             'hacia' => 'EN_TRANSITO',
             'tipo' => 'ORDEN_DISTRIBUCION',
             'campos' => ['lote' => 'LOTE', 'fecha_entrega' => 'FECHA DE ENTREGA', 'fecha_vencimiento_lote' => 'FECHA DE VENCIMIENTO DEL LOTE'],
+            'estado_desde' => 'Por recibir',
+            'estado_hacia' => 'En tránsito',
+            'pdf_obligatorio' => true,
+            'pdf_etiqueta' => 'Orden de distribución legalizada (PDF)',
+            'descripcion' => 'El Excel actualiza lote, fecha de entrega y fecha de vencimiento del lote, y deja las entregas «En tránsito». El PDF legalizado queda como respaldo en el expediente. Se valida completo; si algo no cuadra no cambia nada. Cada fila indica el PARCIAL (PARCIAL 1, 2… o TOTAL para todas las entregas del establecimiento; sin columna PARCIAL se toma la entrega total). Las filas sin datos o que no estén «Por recibir» se saltan y conservan su estado.',
+            'resultado' => 'en tránsito',
+            'archivo_plantilla' => 'orden_distribucion_plantilla.xlsx',
+        ],
+        self::ETAPA_REAL => [
+            'nombre' => 'Fechas reales de entrega',
+            'desde' => 'EN_TRANSITO',
+            'hacia' => 'ENTREGADO',
+            'tipo' => 'DOCUMENTO_ENTREGA',
+            'campos' => ['lote' => 'LOTE', 'fecha_entrega_real' => 'FECHA REAL DE ENTREGA', 'fecha_vencimiento_lote' => 'FECHA DE VENCIMIENTO DEL LOTE'],
+            'estado_desde' => 'En tránsito',
+            'estado_hacia' => 'Entregado',
+            'pdf_obligatorio' => false,
+            'pdf_etiqueta' => 'Documento de respaldo (PDF, opcional)',
+            'descripcion' => 'El Excel registra la fecha real de entrega y reemplaza el lote y la fecha de vencimiento del lote; deja las entregas «Entregado». Los valores anteriores quedan en el historial. El PDF de respaldo es opcional. Se valida completo; cada fila indica el PARCIAL (o TOTAL). Las filas sin datos o que no estén «En tránsito» se saltan y conservan su estado.',
+            'resultado' => 'entregadas',
+            'archivo_plantilla' => 'fechas_reales_plantilla.xlsx',
+        ],
+        self::ETAPA_LIBERACION => [
+            'nombre' => 'Acta de liberación',
+            'desde' => 'ENTREGADO',
+            'hacia' => 'LIBERADO',
+            'tipo' => 'ACTA_LIBERACION',
+            'campos' => [],
+            'solo_estado' => 'LIBERADO',
+            'estado_desde' => 'Entregado',
+            'estado_hacia' => 'Liberado',
+            'pdf_obligatorio' => true,
+            'pdf_etiqueta' => 'Acta(s) de liberación legalizada(s) (PDF)',
+            'descripcion' => 'Las entregas del Excel pasan de «Entregado» a «Liberado»; las actas PDF legalizadas (una o varias) quedan en el expediente. Cada fila indica el PARCIAL (o TOTAL). Si el Excel trae la columna ESTADO, solo se liberan las filas que digan «Liberado»; las demás conservan su estado. Las entregas que no estén «Entregado» se saltan. Se valida completo; si algo no cuadra no cambia nada.',
+            'resultado' => 'liberadas',
+            'archivo_plantilla' => 'liberacion_plantilla.xlsx',
         ],
     ];
 
@@ -70,9 +113,12 @@ class ServicioCargaEntregas
     ];
 
     private const OPCIONALES = [
+        'cantidad_parcial' => ['CANTIDAD DEL PARCIAL', 'CANTIDAD PARCIAL'],
+        'estado' => ['ESTADO', 'ESTADO DE LA ENTREGA', 'ESTADO ENTREGA'],
         'parcial' => ['PARCIAL', 'NUMERO PARCIAL', 'NUMERO DE PARCIAL', 'NRO PARCIAL', 'NRO. PARCIAL', 'NO. PARCIAL'],
         'lote' => ['LOTE', 'NUMERO DE LOTE', 'NUMERO LOTE'],
         'fecha_entrega' => ['FECHA ENTREGA', 'FECHA DE ENTREGA'],
+        'fecha_entrega_real' => ['FECHA REAL DE ENTREGA', 'FECHA REAL ENTREGA', 'FECHA ENTREGA REAL', 'FECHA DE ENTREGA REAL'],
         'fecha_vencimiento_lote' => ['FECHA VENCIMIENTO', 'FECHA DE VENCIMIENTO', 'FECHA VENCIMIENTO LOTE', 'FECHA DE VENCIMIENTO DEL LOTE', 'FECHA VENCIMIENTO DEL LOTE'],
     ];
 
@@ -102,7 +148,7 @@ class ServicioCargaEntregas
         $local = tempnam(sys_get_temp_dir(), 'plantilla').'.xlsx';
         $escritor = new EscritorXlsx;
         $escritor->openToFile($local);
-        $escritor->addRow(Row::fromValues([...array_values(self::TITULOS_FIJAS), 'PARCIAL', ...array_values($cfg['campos'])]));
+        $escritor->addRow(Row::fromValues([...array_values(self::TITULOS_FIJAS), 'PARCIAL', 'CANTIDAD DEL PARCIAL', ...array_values($cfg['campos']), ...(isset($cfg['solo_estado']) ? ['ESTADO'] : [])]));
 
         $filas = DB::table('distribucion_parciales as p')
             ->join('distribucion_lineas as l', 'l.id', '=', 'p.linea_id')
@@ -111,12 +157,17 @@ class ServicioCargaEntregas
             ->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')
             ->where('p.proceso_id', $proceso->id)->where('p.estado', $cfg['desde'])
             ->orderBy('i.numero_linea')->orderBy('e.codigo')->orderBy('p.numero_parcial')
-            ->select('i.cum', 'i.descripcion', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.nivel', 'e.tipologia', 'l.cantidad_requerida', 'p.numero_parcial')
+            ->select('p.lote', 'p.fecha_entrega', 'p.fecha_vencimiento_lote', 'p.fecha_entrega_real', 'i.cum', 'i.descripcion', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.nivel', 'e.tipologia', 'l.cantidad_requerida', 'p.numero_parcial', 'p.cantidad as cantidad_parcial')
             ->cursor();
         foreach ($filas as $f) {
             $escritor->addRow(Row::fromValues([
                 $f->cum, $f->descripcion, '', $f->codigo, $f->entidad, $f->provincia, $f->canton, $f->parroquia, (int) $f->nivel, $f->tipologia,
-                (int) $f->cantidad_requerida, (int) $f->numero_parcial, ...array_fill(0, count($cfg['campos']), ''),
+                (int) $f->cantidad_requerida, 'PARCIAL '.(int) $f->numero_parcial, (int) $f->cantidad_parcial,
+                // el lote y el vencimiento ya registrados se ofrecen como punto de partida (los reemplaza lo que traiga el archivo)
+                ...array_map(fn ($campo) => $etapa === self::ETAPA_REAL && $campo !== 'fecha_entrega_real' && $f->$campo !== null
+                    ? ($campo === 'lote' ? $f->lote : date('d/m/Y', strtotime($f->$campo))) : '', array_keys($cfg['campos'])),
+                // en la liberacion se escribe «Liberado» en las filas que corresponda; las demas conservan su estado
+                ...(isset($cfg['solo_estado']) ? [ServicioEstadosEntrega::ESTADOS[$cfg['desde']]] : []),
             ]));
         }
         $escritor->close();
@@ -185,36 +236,68 @@ class ServicioCargaEntregas
                 continue;
             }
 
-            // parcial
-            $numeroParcial = null;
+            // entrega(s) a la que se refiere la fila: un parcial, o la entrega total (todos los parciales del establecimiento)
             $celdaParcial = isset($mapa['parcial']) ? trim((string) ($c[$mapa['parcial']] ?? '')) : '';
+            $total = false;
+            $numeroParcial = null;
             if ($celdaParcial !== '') {
-                if (! preg_match('/(\d+)\s*$/', $celdaParcial, $m)) {
-                    $errores[] = "fila {$numero}: PARCIAL «{$celdaParcial}» no es válido";
+                if (in_array($this->normalizar($celdaParcial), ['TOTAL', 'ENTREGA TOTAL', 'ENTREGA UNICA', 'UNICA'], true)) {
+                    $total = true;
+                } elseif (preg_match('/(\d+)\s*$/', $celdaParcial, $m)) {
+                    $numeroParcial = (int) $m[1];
+                } else {
+                    $errores[] = "fila {$numero}: PARCIAL «{$celdaParcial}» no es válido (use PARCIAL 1, 2… o TOTAL)";
 
                     continue;
                 }
-                $numeroParcial = (int) $m[1];
+            } elseif (! isset($mapa['parcial'])) {
+                $total = true; // archivo sin columna PARCIAL: entrega total
             } elseif (count($linea['parciales']) === 1) {
                 $numeroParcial = (int) array_key_first($linea['parciales']);
             } else {
-                $errores[] = "fila {$numero}: el CUM {$cum} en {$codigo} tiene ".count($linea['parciales']).' entregas parciales: indique el PARCIAL';
+                $errores[] = "fila {$numero}: el CUM {$cum} en {$codigo} tiene ".count($linea['parciales']).' entregas parciales: indique el PARCIAL (o TOTAL para todas)';
 
                 continue;
             }
-            $parcial = $linea['parciales'][$numeroParcial] ?? null;
-            if ($parcial === null) {
-                $errores[] = "fila {$numero}: el CUM {$cum} en {$codigo} no tiene el parcial {$numeroParcial}";
+            if ($total) {
+                $objetivos = $linea['parciales'];
+                $etiqueta = count($objetivos) > 1 ? 'entrega total' : 'parcial '.array_key_first($objetivos);
+            } else {
+                $parcial = $linea['parciales'][$numeroParcial] ?? null;
+                if ($parcial === null) {
+                    $errores[] = "fila {$numero}: el CUM {$cum} en {$codigo} no tiene el parcial {$numeroParcial}";
 
+                    continue;
+                }
+                $objetivos = [$numeroParcial => $parcial];
+                $etiqueta = "parcial {$numeroParcial}";
+            }
+
+            // cantidad del parcial (opcional en el archivo; si viene debe coincidir)
+            if (isset($mapa['cantidad_parcial']) && trim((string) ($c[$mapa['cantidad_parcial']] ?? '')) !== '') {
+                $esperada = $total ? (int) $linea['requerida'] : (int) $objetivos[array_key_first($objetivos)]['cantidad'];
+                if ($this->entero($c[$mapa['cantidad_parcial']]) !== $esperada) {
+                    $errores[] = "fila {$numero}: la CANTIDAD DEL PARCIAL ({$this->texto($c[$mapa['cantidad_parcial']])}) no coincide con el distributivo ({$esperada}) para {$etiqueta}";
+
+                    continue;
+                }
+            }
+
+            $repetida = false;
+            foreach ($objetivos as $nParcial => $objetivo) {
+                if (isset($vistas[$objetivo['id']])) {
+                    $errores[] = "fila {$numero}: repite el CUM {$cum}, UNICODIGO {$codigo}, parcial {$nParcial} (ya está en la fila {$vistas[$objetivo['id']]})";
+                    $repetida = true;
+
+                    break;
+                }
+            }
+            if ($repetida) {
                 continue;
             }
-            $clave = $parcial['id'];
-            if (isset($vistas[$clave])) {
-                $errores[] = "fila {$numero}: repite el CUM {$cum}, UNICODIGO {$codigo}, parcial {$numeroParcial} (ya está en la fila {$vistas[$clave]})";
-
-                continue;
+            foreach ($objetivos as $objetivo) {
+                $vistas[$objetivo['id']] = $numero;
             }
-            $vistas[$clave] = $numero;
 
             // advertencias de datos descriptivos
             foreach ($this->diferencias($c, $mapa, $linea) as $d) {
@@ -248,8 +331,16 @@ class ServicioCargaEntregas
                     }
                 }
             }
-            if ($vacios === count($cfg['campos'])) {
-                $omitidas[] = "fila {$numero} (CUM {$cum}, {$codigo}, parcial {$numeroParcial}): sin datos para actualizar; se conserva el estado";
+            if (isset($cfg['solo_estado']) && isset($mapa['estado'])) {
+                $e = $this->normalizar((string) ($c[$mapa['estado']] ?? ''));
+                if (! in_array($e, [$cfg['solo_estado'], $cfg['solo_estado'].'S'], true)) {
+                    $omitidas[] = "fila {$numero} (CUM {$cum}, {$codigo}, {$etiqueta}): ESTADO «".$this->texto($c[$mapa['estado']] ?? '').'» no es «'.ServicioEstadosEntrega::ESTADOS[$cfg['hacia']].'»; se conserva el estado';
+
+                    continue;
+                }
+            }
+            if ($cfg['campos'] !== [] && $vacios === count($cfg['campos'])) {
+                $omitidas[] = "fila {$numero} (CUM {$cum}, {$codigo}, {$etiqueta}): sin datos para actualizar; se conserva el estado";
 
                 continue;
             }
@@ -258,17 +349,20 @@ class ServicioCargaEntregas
 
                 continue;
             }
-            if (isset($datos['fecha_entrega'], $datos['fecha_vencimiento_lote']) && $datos['fecha_vencimiento_lote'] <= $datos['fecha_entrega']) {
-                $errores[] = "fila {$numero}: la FECHA DE VENCIMIENTO DEL LOTE debe ser posterior a la FECHA DE ENTREGA";
+            $fechaEntrega = $datos['fecha_entrega'] ?? $datos['fecha_entrega_real'] ?? null;
+            if ($fechaEntrega !== null && isset($datos['fecha_vencimiento_lote']) && $datos['fecha_vencimiento_lote'] <= $fechaEntrega) {
+                $errores[] = 'fila '.$numero.': la FECHA DE VENCIMIENTO DEL LOTE debe ser posterior a la '.($datos['fecha_entrega'] ?? null ? 'FECHA DE ENTREGA' : 'FECHA REAL DE ENTREGA');
 
                 continue;
             }
-            if ($parcial['estado'] !== $cfg['desde']) {
-                $omitidas[] = "fila {$numero} (CUM {$cum}, {$codigo}, parcial {$numeroParcial}): está «".(ServicioEstadosEntrega::ESTADOS[$parcial['estado']] ?? $parcial['estado']).'», no «'.ServicioEstadosEntrega::ESTADOS[$cfg['desde']].'»; se conserva su estado';
+            foreach ($objetivos as $nParcial => $objetivo) {
+                if ($objetivo['estado'] !== $cfg['desde']) {
+                    $omitidas[] = "fila {$numero} (CUM {$cum}, {$codigo}, parcial {$nParcial}): está «".(ServicioEstadosEntrega::ESTADOS[$objetivo['estado']] ?? $objetivo['estado']).'», no «'.ServicioEstadosEntrega::ESTADOS[$cfg['desde']].'»; se conserva su estado';
 
-                continue;
+                    continue;
+                }
+                $actualizar[] = ['parcial_id' => $objetivo['id'], 'fila' => $numero, 'datos' => $datos, 'anterior' => $objetivo['datos']];
             }
-            $actualizar[] = ['parcial_id' => $parcial['id'], 'fila' => $numero, 'datos' => $datos, 'anterior' => $parcial['datos']];
         }
 
         if ($errores !== []) {
@@ -294,12 +388,15 @@ class ServicioCargaEntregas
      * Valida el Excel, registra el PDF legalizado en el expediente y actualiza las entregas. Todo o nada.
      *
      * @param  array{0: string, 1: string}  $excel  [ruta temporal, nombre original]
-     * @param  array{0: string, 1: string}  $pdf  [ruta temporal, nombre original]
+     * @param  array  $pdf  un PDF [ruta temporal, nombre original] o una lista de ellos; vacio si la etapa no lo exige y no se adjunta
      * @return array{actualizadas: int, omitidas: array<int,string>, advertencias: array<int,string>, pendientes: int}
      */
     public function cargar(Proceso $proceso, User $usuario, string $etapa, array $excel, array $pdf): array
     {
-        $temporales = [$excel[0] ?? '', $pdf[0] ?? ''];
+        $pdfs = isset($pdf[0]) && is_array($pdf[0]) ? $pdf : ($pdf === [] ? [] : [$pdf]);
+        $pdfs = array_values(array_filter($pdfs, fn ($p) => trim((string) ($p[0] ?? '')) !== ''));
+        $temporales = [$excel[0] ?? '', ...array_map(fn ($p) => (string) $p[0], $pdfs)];
+        $conPdf = $pdfs !== [];
         try {
             if (! $this->puedeCargar($proceso, $usuario)) {
                 throw new DomainException('Solo el Administrador de Contrato asignado puede cargar la información de las entregas.');
@@ -308,11 +405,19 @@ class ServicioCargaEntregas
             $tipo = TipoDocumento::where('codigo', $cfg['tipo'])->where('activo', true)->first()
                 ?? throw new DomainException("El tipo de documento «{$cfg['nombre']}» no está disponible.");
 
+            if (! $conPdf && ($cfg['pdf_obligatorio'] ?? true)) {
+                throw new DomainException("Cargue «{$cfg['nombre']}» legalizada (PDF).");
+            }
             $analisis = $this->analizar($proceso, (string) ($excel[0] ?? ''), (string) ($excel[1] ?? ''), $etapa);
 
             $hacia = $cfg['hacia'];
-            DB::transaction(function () use ($proceso, $usuario, $cfg, $tipo, $pdf, $excel, $analisis, $hacia, $etapa) {
-                $doc = $this->ejecucion->registrarPdf($proceso, $usuario, $tipo, $cfg['nombre'].' - '.pathinfo((string) ($excel[1] ?? ''), PATHINFO_FILENAME), $pdf);
+            DB::transaction(function () use ($proceso, $usuario, $cfg, $tipo, $pdfs, $excel, $analisis, $hacia, $etapa) {
+                $documentos = [];
+                foreach ($pdfs as $i => $pdf) {
+                    $titulo = $cfg['nombre'].' - '.pathinfo((string) ($pdf[1] ?? ''), PATHINFO_FILENAME);
+                    $documentos[] = $this->ejecucion->registrarPdf($proceso, $usuario, $tipo, $titulo, [(string) $pdf[0], (string) ($pdf[1] ?? '')])->id;
+                }
+                $documentoId = $documentos[0] ?? null;
 
                 $ids = array_column($analisis['actualizar'], 'parcial_id');
                 $filas = DB::table('distribucion_parciales')->whereIn('id', $ids)->where('proceso_id', $proceso->id)->lockForUpdate()->get()->keyBy('id');
@@ -332,7 +437,7 @@ class ServicioCargaEntregas
                         'estado_anterior' => $fila->estado,
                         'estado_nuevo' => $hacia,
                         'observacion' => $cfg['nombre'].' (carga masiva, fila '.$a['fila'].')',
-                        'datos' => json_encode(['origen' => $etapa, 'documento_id' => $doc->id, 'anterior' => $a['anterior'], 'nuevo' => $a['datos']]),
+                        'datos' => json_encode(['origen' => $etapa, 'documento_id' => $documentoId, 'documento_ids' => $documentos, 'anterior' => $a['anterior'], 'nuevo' => $a['datos']]),
                         'user_id' => $usuario->id,
                     ];
                 }
@@ -345,7 +450,7 @@ class ServicioCargaEntregas
                     'entidad' => 'procesos',
                     'entidad_id' => $proceso->id,
                     'valores_nuevos' => json_encode([
-                        'etapa' => $etapa, 'archivo' => $excel[1] ?? null, 'documento_id' => $doc->id,
+                        'etapa' => $etapa, 'archivo' => $excel[1] ?? null, 'documento_ids' => $documentos,
                         'actualizadas' => count($ids), 'omitidas' => count($analisis['omitidas']), 'estado' => $hacia,
                     ]),
                 ]);
@@ -358,11 +463,11 @@ class ServicioCargaEntregas
                 'pendientes' => $analisis['pendientes'],
             ];
         } catch (QueryException $e) {
-            $this->ejecucion->limpiar([$temporales[1]]);
+            $this->ejecucion->limpiar(array_slice($temporales, 1));
             $mensaje = ($e->getPrevious() ?? $e)->getMessage();
             throw new DomainException(preg_match('/ERROR:\s+(.+?)(?:\R|$)/s', $mensaje, $m) ? trim($m[1]) : 'No se pudo cargar la información.', 0, $e);
         } catch (Throwable $e) {
-            $this->ejecucion->limpiar([$temporales[1]]);
+            $this->ejecucion->limpiar(array_slice($temporales, 1));
             throw $e;
         } finally {
             Storage::disk(ServicioDocumento::DISCO)->delete(array_filter([$temporales[0]]));
@@ -381,7 +486,7 @@ class ServicioCargaEntregas
             ->join('proceso_items as i', 'i.id', '=', 'd.proceso_item_id')
             ->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')
             ->where('p.proceso_id', $proceso->id)
-            ->select('p.id', 'p.estado', 'p.numero_parcial', 'p.lote', 'p.fecha_entrega', 'p.fecha_vencimiento_lote', 'p.fecha_entrega_real',
+            ->select('p.id', 'p.estado', 'p.numero_parcial', 'p.cantidad', 'p.lote', 'p.fecha_entrega', 'p.fecha_vencimiento_lote', 'p.fecha_entrega_real',
                 'l.cantidad_requerida', 'i.cum', 'i.descripcion', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.nivel', 'e.tipologia')
             ->cursor();
         foreach ($filas as $f) {
@@ -392,7 +497,7 @@ class ServicioCargaEntregas
                 'parciales' => [],
             ];
             $indice[$clave]['parciales'][(int) $f->numero_parcial] = [
-                'id' => (int) $f->id, 'estado' => $f->estado,
+                'id' => (int) $f->id, 'estado' => $f->estado, 'cantidad' => (int) $f->cantidad,
                 'datos' => ['lote' => $f->lote, 'fecha_entrega' => $f->fecha_entrega, 'fecha_vencimiento_lote' => $f->fecha_vencimiento_lote, 'fecha_entrega_real' => $f->fecha_entrega_real],
             ];
         }

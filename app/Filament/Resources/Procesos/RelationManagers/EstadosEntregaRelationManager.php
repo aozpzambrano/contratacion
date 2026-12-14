@@ -15,6 +15,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
@@ -50,6 +51,103 @@ class EstadosEntregaRelationManager extends RelationManager
         return app(ServicioEstadosEntrega::class)->puedeGestionar($this->getOwnerRecord(), auth()->user());
     }
 
+    /** @return array<string, string> etapa => nombre para elegir en los formularios */
+    private function opcionesDeEtapa(): array
+    {
+        $servicio = app(ServicioCargaEntregas::class);
+        $r = [];
+        foreach ([ServicioCargaEntregas::ETAPA_ORDEN, ServicioCargaEntregas::ETAPA_REAL, ServicioCargaEntregas::ETAPA_LIBERACION] as $etapa) {
+            $cfg = $servicio->etapa($etapa);
+            $r[$etapa] = "{$cfg['nombre']} ({$cfg['estado_desde']} → {$cfg['estado_hacia']})";
+        }
+
+        return $r;
+    }
+
+    /** Un solo boton para descargar la plantilla y otro para cargar el archivo: se elige la etapa en el formulario. @return array<int, Action> */
+    private function accionesDeCarga(): array
+    {
+        $servicio = app(ServicioCargaEntregas::class);
+        $visible = fn () => $servicio->puedeCargar($this->getOwnerRecord(), auth()->user());
+        $ayuda = fn (Get $get) => filled($get('etapa')) ? $servicio->etapa((string) $get('etapa'))['descripcion'] : 'Elija la etapa para ver qué hace.';
+
+        return [
+            Action::make('descargar_plantilla')
+                ->label('Descargar plantilla')
+                ->icon('heroicon-o-arrow-down-tray')
+                ->color('gray')
+                ->visible($visible)
+                ->modalHeading('Descargar plantilla')
+                ->modalDescription('Elija la etapa: la plantilla trae una fila por entrega (parcial, con su cantidad) que está en el estado anterior.')
+                ->modalSubmitActionLabel('Descargar')
+                ->schema([
+                    Select::make('etapa')->label('Etapa')->options(fn () => $this->opcionesDeEtapa())->required(),
+                ])
+                ->action(function (array $data) {
+                    $cfg = app(ServicioCargaEntregas::class)->etapa((string) $data['etapa']);
+                    $ruta = app(ServicioCargaEntregas::class)->plantilla($this->getOwnerRecord(), (string) $data['etapa']);
+
+                    return response()->download($ruta, $cfg['archivo_plantilla'], [
+                        'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    ])->deleteFileAfterSend(true);
+                }),
+            Action::make('cargar_datos')
+                ->label('Cargar archivo')
+                ->icon('heroicon-o-arrow-up-tray')
+                ->visible($visible)
+                ->modalHeading('Cargar archivo de entregas')
+                ->modalSubmitActionLabel('Cargar')
+                ->schema([
+                    Select::make('etapa')->label('Etapa')->options(fn () => $this->opcionesDeEtapa())->required()->live()
+                        ->helperText($ayuda),
+                    FileUpload::make('excel')->label('Excel con los datos (.xlsx)')
+                        ->disk(ServicioDocumento::DISCO)->directory('temporal')->visibility('private')
+                        ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                        ->storeFileNamesIn('nombre_excel')->required(),
+                    FileUpload::make('pdf')
+                        ->label(fn (Get $get) => filled($get('etapa')) ? $servicio->etapa((string) $get('etapa'))['pdf_etiqueta'] : 'Documento de respaldo (PDF)')
+                        ->disk(ServicioDocumento::DISCO)->directory('temporal')->visibility('private')
+                        ->acceptedFileTypes(['application/pdf'])
+                        ->multiple()->maxFiles(20)
+                        ->storeFileNamesIn('nombre_pdf')
+                        ->required(fn (Get $get) => filled($get('etapa')) && $servicio->etapa((string) $get('etapa'))['pdf_obligatorio']),
+                ])
+                ->action(function (array $data) {
+                    $etapa = (string) $data['etapa'];
+                    $cfg = app(ServicioCargaEntregas::class)->etapa($etapa);
+                    $un = fn ($v) => is_array($v) ? (string) (array_values($v)[0] ?? '') : (string) $v;
+                    $excel = $un($data['excel'] ?? '');
+                    $rutasPdf = array_values(array_filter((array) ($data['pdf'] ?? []), fn ($r) => (string) $r !== ''));
+                    $nombresPdf = (array) ($data['nombre_pdf'] ?? []);
+                    $pdfs = array_map(fn ($r) => [(string) $r, (string) ($nombresPdf[$r] ?? basename((string) $r))], $rutasPdf);
+                    try {
+                        $r = app(ServicioCargaEntregas::class)->cargar(
+                            $this->getOwnerRecord(), auth()->user(), $etapa,
+                            [$excel, $un($data['nombre_excel'] ?? basename($excel))], $pdfs,
+                        );
+                    } catch (DomainException $e) {
+                        Notification::make()->title("No se cargó: {$cfg['nombre']}")
+                            ->body(new HtmlString(nl2br(e($e->getMessage()))))->danger()->persistent()->send();
+
+                        return;
+                    }
+                    $avisos = [];
+                    if ($r['pendientes'] > 0) {
+                        $avisos[] = "Quedan {$r['pendientes']} entrega(s) «".ServicioEstadosEntrega::ESTADOS[$cfg['desde']]."»: faltan otros establecimientos por incluir.";
+                    }
+                    if ($r['omitidas'] !== []) {
+                        $avisos[] = count($r['omitidas']).' fila(s) se saltaron y conservan su estado: '.implode(' | ', array_slice($r['omitidas'], 0, 3)).(count($r['omitidas']) > 3 ? ' …' : '');
+                    }
+                    if ($r['advertencias'] !== []) {
+                        $avisos[] = count($r['advertencias']).' advertencia(s) de datos descriptivos: '.implode(' | ', array_slice($r['advertencias'], 0, ServicioCargaEntregas::MAX_MENSAJES)).(count($r['advertencias']) > ServicioCargaEntregas::MAX_MENSAJES ? ' …' : '');
+                    }
+                    Notification::make()->title("{$cfg['nombre']} cargada: {$r['actualizadas']} entrega(s) {$cfg['resultado']}")
+                        ->body(new HtmlString(nl2br(e(implode("\n", $avisos)))))
+                        ->success()->persistent($avisos !== [])->send();
+                }),
+        ];
+    }
+
     public function table(Table $table): Table
     {
         $items = DB::table('proceso_items')->where('proceso_id', $this->getOwnerRecord()->getKey())->orderBy('numero_linea')->pluck('cum', 'id')->all();
@@ -79,64 +177,7 @@ class EstadosEntregaRelationManager extends RelationManager
                 TextColumn::make('estado_actualizado_at')->label('Actualizado')->dateTime('d/m/Y H:i')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
             ])
             ->headerActions([
-                Action::make('plantilla_orden')
-                    ->label('Descargar plantilla de la orden')
-                    ->icon('heroicon-o-arrow-down-tray')
-                    ->color('gray')
-                    ->visible(fn () => app(ServicioCargaEntregas::class)->puedeCargar($this->getOwnerRecord(), auth()->user()))
-                    ->action(function () {
-                        $ruta = app(ServicioCargaEntregas::class)->plantilla($this->getOwnerRecord(), ServicioCargaEntregas::ETAPA_ORDEN);
-
-                        return response()->download($ruta, 'orden_distribucion_plantilla.xlsx', [
-                            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                        ])->deleteFileAfterSend(true);
-                    }),
-                Action::make('cargar_orden')
-                    ->label('Cargar orden de distribución')
-                    ->icon('heroicon-o-arrow-up-tray')
-                    ->visible(fn () => app(ServicioCargaEntregas::class)->puedeCargar($this->getOwnerRecord(), auth()->user()))
-                    ->modalHeading('Cargar la orden de distribución')
-                    ->modalDescription('El Excel actualiza lote, fecha de entrega y fecha de vencimiento del lote, y deja las entregas «En tránsito». El PDF legalizado queda como respaldo en el expediente. Se valida completo; si algo no cuadra no cambia nada. Las filas sin datos o que no estén «Por recibir» se saltan y conservan su estado.')
-                    ->modalSubmitActionLabel('Cargar')
-                    ->schema([
-                        FileUpload::make('excel')->label('Excel con los datos (.xlsx)')
-                            ->disk(ServicioDocumento::DISCO)->directory('temporal')->visibility('private')
-                            ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
-                            ->storeFileNamesIn('nombre_excel')->required(),
-                        FileUpload::make('pdf')->label('Orden de distribución legalizada (PDF)')
-                            ->disk(ServicioDocumento::DISCO)->directory('temporal')->visibility('private')
-                            ->acceptedFileTypes(['application/pdf'])
-                            ->storeFileNamesIn('nombre_pdf')->required(),
-                    ])
-                    ->action(function (array $data) {
-                        $un = fn ($v) => is_array($v) ? (string) array_values($v)[0] : (string) $v;
-                        $excel = $un($data['excel']);
-                        $pdf = $un($data['pdf']);
-                        try {
-                            $r = app(ServicioCargaEntregas::class)->cargar(
-                                $this->getOwnerRecord(), auth()->user(), ServicioCargaEntregas::ETAPA_ORDEN,
-                                [$excel, $un($data['nombre_excel'] ?? basename($excel))], [$pdf, $un($data['nombre_pdf'] ?? basename($pdf))],
-                            );
-                        } catch (DomainException $e) {
-                            Notification::make()->title('No se cargó la orden de distribución')
-                                ->body(new HtmlString(nl2br(e($e->getMessage()))))->danger()->persistent()->send();
-
-                            return;
-                        }
-                        $avisos = [];
-                        if ($r['pendientes'] > 0) {
-                            $avisos[] = "Quedan {$r['pendientes']} entrega(s) «Por recibir»: faltan otros establecimientos por incluir en una orden.";
-                        }
-                        if ($r['omitidas'] !== []) {
-                            $avisos[] = count($r['omitidas']).' fila(s) se saltaron y conservan su estado: '.implode(' | ', array_slice($r['omitidas'], 0, 3)).(count($r['omitidas']) > 3 ? ' …' : '');
-                        }
-                        if ($r['advertencias'] !== []) {
-                            $avisos[] = count($r['advertencias']).' advertencia(s) de datos descriptivos: '.implode(' | ', array_slice($r['advertencias'], 0, ServicioCargaEntregas::MAX_MENSAJES)).(count($r['advertencias']) > ServicioCargaEntregas::MAX_MENSAJES ? ' …' : '');
-                        }
-                        Notification::make()->title("Orden de distribución cargada: {$r['actualizadas']} entrega(s) en tránsito")
-                            ->body(new HtmlString(nl2br(e(implode("\n", $avisos)))))
-                            ->success()->persistent($avisos !== [])->send();
-                    }),
+                ...$this->accionesDeCarga(),
             ])
             ->filters([
                 SelectFilter::make('item')->label('Ítem (CUM)')->options($items)
