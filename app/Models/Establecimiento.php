@@ -12,7 +12,7 @@ class Establecimiento extends Model
 {
     protected $table = 'establecimientos';
 
-    protected $fillable = ['codigo', 'entidad', 'nivel', 'tipologia', 'provincia', 'canton', 'parroquia', 'activo'];
+    protected $fillable = ['codigo', 'entidad', 'nivel', 'tipologia', 'provincia', 'canton', 'parroquia', 'ubicacion', 'activo'];
 
     protected function casts(): array
     {

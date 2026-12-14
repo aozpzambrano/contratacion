@@ -25,6 +25,7 @@ class EstablecimientosTable
                 TextColumn::make('provincia')->label('Provincia')->searchable()->sortable(),
                 TextColumn::make('canton')->label('Cantón')->searchable()->sortable(),
                 TextColumn::make('parroquia')->label('Parroquia')->searchable()->wrap(),
+                TextColumn::make('ubicacion')->label('Ubicación')->searchable()->wrap()->limit(60)->placeholder('-'),
                 IconColumn::make('activo')->label('Activo')->boolean(),
             ])
             ->filters([

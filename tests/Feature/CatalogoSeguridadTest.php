@@ -12,7 +12,7 @@ class CatalogoSeguridadTest extends TestCase
 
     public function test_la_migracion_carga_roles_fases_y_permisos(): void
     {
-        $this->assertSame(9, DB::table('roles')->count());
+        $this->assertSame(10, DB::table('roles')->count());
         $this->assertSame(4, DB::table('fases')->count());
         $this->assertGreaterThan(40, DB::table('permisos')->count());
     }

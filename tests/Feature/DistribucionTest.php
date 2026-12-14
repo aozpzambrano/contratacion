@@ -265,11 +265,12 @@ class DistribucionTest extends TestCase
         @unlink($ruta);
 
         $this->assertCount(3, $filas);
-        $this->assertSame('PARCIAL 2', $filas[0][11]);
+        $this->assertSame('UBICACIÓN', $filas[0][7]);
+        $this->assertSame('PARCIAL 2', $filas[0][12]);
         $this->assertSame('T0001', $filas[1][2]);
-        $this->assertSame(60, (int) $filas[1][9]);
-        $this->assertSame(24, (int) $filas[1][10]);
-        $this->assertSame(24, (int) $filas[2][11]);
+        $this->assertSame(60, (int) $filas[1][10]);
+        $this->assertSame(24, (int) $filas[1][11]);
+        $this->assertSame(24, (int) $filas[2][12]);
     }
 
     public function test_el_proceso_muestra_la_distribucion_de_cada_item(): void
@@ -285,5 +286,113 @@ class DistribucionTest extends TestCase
             ->assertSee('CUM-Y')
             ->assertSee('Generada')
             ->assertSee('Sin distribución');
+    }
+    // ---- reemplazo del distributivo (entrega 19a) ----
+
+    private function reemplazar(array $archivo, string $novedad = 'Se corrige la cantidad de los establecimientos', ?User $usuario = null, string $cum = 'CUM-X'): void
+    {
+        $item = \App\Models\ProcesoItem::where('proceso_id', $this->proceso->id)->where('cum', $cum)->firstOrFail();
+        app(ServicioDistribucion::class)->reemplazar($this->proceso->fresh(), $item, $usuario ?? $this->analista, $archivo[0], $archivo[1], $novedad);
+    }
+
+    public function test_el_analista_reemplaza_la_distribucion_con_novedad_y_queda_historial(): void
+    {
+        $this->remitir([$this->excel([['T0001', 60, 24, 36], ['T0002', 40, 16, 24]])]);
+        $anterior = Distribucion::firstOrFail();
+        $this->assertTrue(app(ServicioDistribucion::class)->puedeReemplazar($this->proceso->fresh(), $this->analista));
+
+        $this->reemplazar($this->excel([['T0001', 100, 100, 0]], 'CUM-X', 'corregido.xlsx'), '  Se concentra la entrega en un solo establecimiento ');
+
+        $nueva = Distribucion::firstOrFail();
+        $this->assertNotSame($anterior->id, $nueva->id);
+        $this->assertSame(1, Distribucion::count());
+        $this->assertSame(1, (int) $nueva->total_establecimientos);
+        $this->assertSame(100, (int) $nueva->total_cantidad);
+        $this->assertSame(1, DB::table('distribucion_lineas')->count());
+
+        $r = DB::table('distribucion_reemplazos')->first();
+        $this->assertSame('Se concentra la entrega en un solo establecimiento', $r->novedad);
+        $this->assertSame((int) $anterior->documento_id, (int) $r->documento_anterior_id);
+        $this->assertSame((int) $nueva->documento_id, (int) $r->documento_nuevo_id);
+        $this->assertSame([2, 1], [(int) $r->establecimientos_anterior, (int) $r->establecimientos_nuevo]);
+        $this->assertSame($this->analista->id, (int) $r->user_id);
+        // el documento anterior se conserva
+        $this->assertNotNull(Documento::find($anterior->documento_id));
+        $this->assertStringContainsString('reemplazo 1', Documento::findOrFail($nueva->documento_id)->titulo);
+        $this->assertDatabaseHas('auditoria', ['evento' => 'distribucion.reemplazada', 'entidad_id' => $nueva->id]);
+
+        // un segundo reemplazo se numera y el historial no admite cambios
+        $this->reemplazar($this->excel([['T0001', 50, 50, 0], ['T0002', 50, 50, 0]]), 'Vuelve a repartirse en dos establecimientos');
+        $this->assertSame(2, DB::table('distribucion_reemplazos')->count());
+        $this->assertStringContainsString('reemplazo 2', Documento::findOrFail(Distribucion::firstOrFail()->documento_id)->titulo);
+        $this->expectException(\Illuminate\Database\QueryException::class);
+        DB::table('distribucion_reemplazos')->update(['novedad' => 'cambiada a escondidas']);
+    }
+
+    public function test_el_reemplazo_exige_novedad_y_permiso_y_no_cambia_nada_si_falla(): void
+    {
+        $this->remitir([$this->excel([['T0001', 60, 24, 36], ['T0002', 40, 16, 24]])]);
+        $anterior = Distribucion::firstOrFail();
+        $servicio = app(ServicioDistribucion::class);
+
+        foreach ([$this->unidad, $this->jefe] as $usuario) {
+            $this->assertFalse($servicio->puedeReemplazar($this->proceso->fresh(), $usuario));
+        }
+        $casos = [
+            'sin permiso' => [fn () => $this->reemplazar($this->excel([['T0001', 100, 40, 60]]), 'Se corrige el reparto', $this->unidad), 'No puede reemplazar'],
+            'novedad corta' => [fn () => $this->reemplazar($this->excel([['T0001', 100, 40, 60]]), 'corregir'), 'Registre la novedad'],
+            'archivo con novedades' => [fn () => $this->reemplazar($this->excel([['T0001', 70, 24, 36], ['T0002', 40, 16, 24]])), 'se rechazó el archivo completo'],
+            'item sin distribucion' => [function () {
+                $this->itemDelProceso($this->proceso, 'CUM-Y', 50);
+                $this->reemplazar($this->excel([['T0001', 50, 20, 30]], 'CUM-Y'), 'Se corrige el reparto', null, 'CUM-Y');
+            }, 'no tiene distribución cargada'],
+        ];
+        foreach ($casos as $nombre => [$accion, $mensaje]) {
+            try {
+                $accion();
+                $this->fail("{$nombre}: debió rechazarse");
+            } catch (DomainException $e) {
+                $this->assertStringContainsString($mensaje, $e->getMessage(), $nombre);
+            }
+        }
+
+        $this->assertSame($anterior->id, Distribucion::firstOrFail()->id);
+        $this->assertSame(0, DB::table('distribucion_reemplazos')->count());
+        $this->assertSame(2, DB::table('distribucion_lineas')->count());
+    }
+
+    public function test_un_archivo_de_otro_cum_no_reemplaza_la_distribucion_de_este_item(): void
+    {
+        $this->itemDelProceso($this->proceso, 'CUM-Y', 50);
+        $this->remitir([$this->excel([['T0001', 100, 40, 60]], 'CUM-X'), $this->excel([['T0001', 50, 20, 30]], 'CUM-Y', 'y.xlsx')]);
+        $this->assertSame(2, Distribucion::count());
+
+        try {
+            $this->reemplazar($this->excel([['T0001', 50, 20, 30]], 'CUM-Y', 'y2.xlsx'));   // se carga en el item CUM-X
+            $this->fail('debió rechazarse');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('corresponde al CUM CUM-Y, no al ítem CUM-X', $e->getMessage());
+            $this->assertStringContainsString('se rechazó el archivo completo', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('distribucion_reemplazos')->count());
+
+        // el item correcto si se puede reemplazar
+        $this->reemplazar($this->excel([['T0002', 50, 20, 30]], 'CUM-Y', 'y3.xlsx'), 'El establecimiento correcto es T0002', null, 'CUM-Y');
+        $this->assertSame(1, DB::table('distribucion_reemplazos')->count());
+    }
+
+    public function test_la_pestana_muestra_la_accion_de_reemplazo_solo_al_analista_asignado(): void
+    {
+        $this->remitir([$this->excel([['T0001', 100, 40, 60]])]);
+
+        $this->actingAs($this->analista);
+        $item = \App\Models\ProcesoItem::where('proceso_id', $this->proceso->id)->where('cum', 'CUM-X')->firstOrFail();
+        Livewire::test(DistribucionRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->assertTableActionVisible('reemplazar', $item);
+
+        $this->actingAs($this->unidad);
+        Livewire::test(DistribucionRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->assertTableActionVisible('detalle', $item)
+            ->assertTableActionHidden('reemplazar', $item);
     }
 }

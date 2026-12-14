@@ -28,7 +28,7 @@ class ListEstablecimientos extends ListRecords
                 ->color('gray')
                 ->visible(fn () => auth()->user()?->can('create', Establecimiento::class) ?? false)
                 ->modalHeading('Importar listado de establecimientos')
-                ->modalDescription('Archivo Excel (.xlsx), CSV o TSV con las columnas UNICODIGO, ENTIDAD, PROVINCIA, CANTÓN, PARROQUIA, NIVEL y TIPOLOGIA. Si el código ya existe se actualizan sus datos; si no, se crea. Los que no vienen en el archivo no se modifican. Si alguna fila tiene errores no se importa nada.')
+                ->modalDescription('Archivo Excel (.xlsx), CSV o TSV con las columnas UNICODIGO, ENTIDAD, PROVINCIA, CANTÓN, PARROQUIA, NIVEL y TIPOLOGIA, y opcionalmente UBICACION (si viene vacía no borra la que ya tiene). Si el código ya existe se actualizan sus datos; si no, se crea. Los que no vienen en el archivo no se modifican. Si alguna fila tiene errores no se importa nada.')
                 ->modalSubmitActionLabel('Importar')
                 ->schema([
                     FileUpload::make('archivo')

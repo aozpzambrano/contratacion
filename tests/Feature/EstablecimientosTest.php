@@ -193,4 +193,55 @@ class EstablecimientosTest extends TestCase
             ->assertCanSeeTableRecords(Establecimiento::all())
             ->assertActionHidden('importar');
     }
+    public function test_la_ubicacion_es_opcional_y_una_celda_vacia_no_borra_la_que_ya_tiene(): void
+    {
+        $con = function (string ...$filas): string {
+            $ruta = tempnam(sys_get_temp_dir(), 'est').'.tsv';
+            file_put_contents($ruta, implode("\r\n", [self::ENCABEZADO."\tUBICACION", ...$filas])."\r\n");
+
+            return $ruta;
+        };
+        $this->importar($con("000101\tHOSPITAL UNO\tAZUAY\tCUENCA\tHUAYNA CAPAC\t2\tHOSPITAL GENERAL\tAv. Loja y Calle Larga, frente al parque"));
+        $this->assertSame('Av. Loja y Calle Larga, frente al parque', Establecimiento::where('codigo', '000101')->value('ubicacion'));
+
+        // archivo sin la columna: no toca la ubicacion
+        $r = $this->importar($this->tsv("000101\tHOSPITAL UNO\tAZUAY\tCUENCA\tHUAYNA CAPAC\t2\tHOSPITAL GENERAL"));
+        $this->assertSame(1, $r['sin_cambios']);
+        $this->assertSame('Av. Loja y Calle Larga, frente al parque', Establecimiento::where('codigo', '000101')->value('ubicacion'));
+
+        // columna presente pero celda vacia: tampoco borra
+        $r = $this->importar($con("000101\tHOSPITAL UNO\tAZUAY\tCUENCA\tHUAYNA CAPAC\t2\tHOSPITAL GENERAL\t"));
+        $this->assertSame(1, $r['sin_cambios']);
+        $this->assertSame('Av. Loja y Calle Larga, frente al parque', Establecimiento::where('codigo', '000101')->value('ubicacion'));
+
+        // con un valor nuevo se actualiza; los nuevos sin ubicacion quedan en null
+        $r = $this->importar($con("000101\tHOSPITAL UNO\tAZUAY\tCUENCA\tHUAYNA CAPAC\t2\tHOSPITAL GENERAL\tCalle Nueva 12-34", "000102\tCENTRO DOS\tAZUAY\tCUENCA\tX\t1\tCENTRO DE SALUD TIPO A\t"));
+        $this->assertSame(1, $r['actualizados']);
+        $this->assertSame(1, $r['creados']);
+        $this->assertSame('Calle Nueva 12-34', Establecimiento::where('codigo', '000101')->value('ubicacion'));
+        $this->assertNull(Establecimiento::where('codigo', '000102')->value('ubicacion'));
+
+        // limite de longitud
+        $this->expectException(DomainException::class);
+        $this->importar($con("000103\tCENTRO TRES\tAZUAY\tCUENCA\tX\t1\tCENTRO DE SALUD TIPO A\t".str_repeat('a', 501)));
+    }
+
+    public function test_el_administrador_registra_la_ubicacion_desde_el_panel(): void
+    {
+        $this->actingAs(User::factory()->conRoles('ADMIN')->create());
+
+        Livewire::test(CreateEstablecimiento::class)
+            ->fillForm(['codigo' => '000201', 'entidad' => 'HOSPITAL DOS', 'nivel' => 2, 'tipologia' => 'HOSPITAL GENERAL',
+                'provincia' => 'AZUAY', 'canton' => 'CUENCA', 'parroquia' => 'HUAYNA CAPAC', 'ubicacion' => '  Av. de las Américas  y   Calle 5 ', 'activo' => true])
+            ->call('create')
+            ->assertHasNoFormErrors();
+        $e = Establecimiento::where('codigo', '000201')->firstOrFail();
+        $this->assertSame('Av. de las Américas y Calle 5', $e->ubicacion);
+
+        Livewire::test(EditEstablecimiento::class, ['record' => $e->getRouteKey()])
+            ->fillForm(['ubicacion' => ''])
+            ->call('save')
+            ->assertHasNoFormErrors();
+        $this->assertNull($e->fresh()->ubicacion);
+    }
 }

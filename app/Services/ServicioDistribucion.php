@@ -5,9 +5,11 @@ namespace App\Services;
 use App\Models\Distribucion;
 use App\Models\Documento;
 use App\Models\Proceso;
+use App\Models\ProcesoItem;
 use App\Models\TipoDocumento;
 use App\Models\User;
 use DomainException;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -36,13 +38,19 @@ class ServicioDistribucion
      * Valida los archivos del Distributivo de un proceso y devuelve, en el mismo orden, lo que se guardara de cada uno.
      *
      * @param  array<int, array{0: string, 1: string}>  $archivos  [ruta temporal en el disco "documentos", nombre original]
+     * @param  array<int, int>  $reemplazables  ids de items cuya distribucion ya existe y se permite volver a cargar (reemplazo)
+     * @param  int|null  $itemEsperado  en un reemplazo, el item al que debe corresponder el archivo
      * @return array<int, array<string, mixed>>
      */
-    public function analizar(Proceso $proceso, array $archivos, TipoDocumento $tipo): array
+    public function analizar(Proceso $proceso, array $archivos, TipoDocumento $tipo, array $reemplazables = [], ?int $itemEsperado = null): array
     {
         $items = DB::table('proceso_items')->where('proceso_id', $proceso->id)->get()
             ->keyBy(fn ($i) => $this->normalizarCum((string) $i->cum));
-        $yaDistribuidos = DB::table('distribuciones')->where('proceso_id', $proceso->id)->pluck('proceso_item_id')->all();
+        // items cuya distribucion se esta reemplazando: el archivo puede traer su CUM aunque ya tenga distribucion
+        $yaDistribuidos = array_values(array_diff(
+            array_map('intval', DB::table('distribuciones')->where('proceso_id', $proceso->id)->pluck('proceso_item_id')->all()),
+            array_map('intval', $reemplazables),
+        ));
 
         $resultados = [];
         $mensajes = [];
@@ -55,7 +63,7 @@ class ServicioDistribucion
             }
 
             $errores = [];
-            $analisis = $this->analizarArchivo(Storage::disk(ServicioDocumento::DISCO)->path($ruta), $nombre, $items, $yaDistribuidos, $errores);
+            $analisis = $this->analizarArchivo(Storage::disk(ServicioDocumento::DISCO)->path($ruta), $nombre, $items, $yaDistribuidos, $errores, $itemEsperado);
             if ($analisis !== null && isset($cumPorArchivo[$analisis['cum']])) {
                 $errores[] = "el CUM {$analisis['cum']} ya viene en el archivo «{$cumPorArchivo[$analisis['cum']]}»: cargue un solo distributivo por ítem";
             } elseif ($analisis !== null) {
@@ -78,6 +86,121 @@ class ServicioDistribucion
         }
 
         return $resultados;
+    }
+
+    /**
+     * El Analista de compras del proceso (el ultimo asignado, aunque su asignacion ya se haya cerrado al cambiar de etapa)
+     * puede reemplazar el distributivo de un item mientras el proceso no este finalizado.
+     * (Cuando el Administrador de Contrato empiece a registrar lotes y estados de entrega, el reemplazo se bloqueara.)
+     */
+    public function puedeReemplazar(Proceso $proceso, User $usuario): bool
+    {
+        $proceso->loadMissing('estadoProceso');
+
+        return $usuario->activo
+            && $usuario->tienePermiso('distribucion.reemplazar')
+            && $proceso->estadoProceso !== null
+            && ! $proceso->estadoProceso->es_final
+            && $this->esAnalistaDelProceso($proceso, $usuario);
+    }
+
+    /** Ultimo analista de Compras asignado al proceso (vigente o de una etapa anterior). */
+    private function esAnalistaDelProceso(Proceso $proceso, User $usuario): bool
+    {
+        $rolId = DB::table('roles')->where('codigo', 'COMPRAS_ANALISTA')->value('id');
+        $ultimo = $proceso->asignaciones()->where('rol_id', $rolId)->orderByDesc('id')->value('user_id');
+
+        return $ultimo !== null && (int) $ultimo === (int) $usuario->id;
+    }
+
+    /** Historial de reemplazos de un item, del mas reciente al mas antiguo. */
+    public function reemplazos(int $itemId): \Illuminate\Support\Collection
+    {
+        return DB::table('distribucion_reemplazos as r')
+            ->join('users as u', 'u.id', '=', 'r.user_id')
+            ->where('r.proceso_item_id', $itemId)
+            ->orderByDesc('r.id')
+            ->select('r.*', 'u.name as usuario')
+            ->get();
+    }
+
+    /**
+     * Reemplaza la distribucion de un item por la de un Excel nuevo. Exige una novedad (queda en el historial) y valida
+     * el archivo completo como en la carga inicial; si algo falla no cambia nada. El documento anterior se conserva.
+     */
+    public function reemplazar(Proceso $proceso, ProcesoItem $item, User $usuario, string $ruta, string $nombre, string $novedad): void
+    {
+        $documentos = app(ServicioDocumento::class);
+        try {
+            if (! $this->puedeReemplazar($proceso, $usuario)) {
+                throw new DomainException('No puede reemplazar el distributivo de este proceso.');
+            }
+            if ((int) $item->proceso_id !== (int) $proceso->id) {
+                throw new DomainException('El ítem no pertenece al proceso.');
+            }
+            $novedad = trim((string) preg_replace('/\s+/u', ' ', $novedad));
+            if (mb_strlen($novedad) < 10) {
+                throw new DomainException('Registre la novedad del reemplazo (al menos 10 caracteres): qué se corrige y por qué.');
+            }
+            $anterior = Distribucion::where('proceso_item_id', $item->id)->first()
+                ?? throw new DomainException('El ítem no tiene distribución cargada: se genera al remitir los documentos legalizados.');
+            $tipo = TipoDocumento::where('codigo', 'DISTRIBUTIVO')->where('activo', true)->first()
+                ?? throw new DomainException('El tipo de documento "Distributivo" no está disponible.');
+
+            $analisis = $this->analizar($proceso, [[$ruta, $nombre]], $tipo, [(int) $item->id], (int) $item->id)[0];
+            if ((int) $analisis['item_id'] !== (int) $item->id) {
+                throw new DomainException("El archivo corresponde al CUM {$analisis['cum']}, no al ítem {$item->cum}. Cárguelo en el ítem que corresponde.");
+            }
+
+            DB::transaction(function () use ($proceso, $item, $usuario, $ruta, $nombre, $novedad, $anterior, $analisis, $tipo, $documentos) {
+                $numero = DB::table('distribucion_reemplazos')->where('proceso_item_id', $item->id)->count() + 1;
+                $doc = $documentos->guardarInterno($proceso, $tipo, "Distributivo {$analisis['cum']} (reemplazo {$numero})", $ruta, $nombre ?: basename($ruta), null, $usuario);
+                DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
+
+                // se quita la distribucion anterior (la BD vuelve a comprobar los totales al confirmar)
+                DB::table('distribucion_parciales')
+                    ->whereIn('linea_id', DB::table('distribucion_lineas')->where('distribucion_id', $anterior->id)->select('id'))->delete();
+                DB::table('distribucion_lineas')->where('distribucion_id', $anterior->id)->delete();
+                DB::table('distribuciones')->where('id', $anterior->id)->delete();
+
+                $nueva = $this->registrar($proceso, $doc, $analisis, $usuario);
+
+                DB::table('distribucion_reemplazos')->insert([
+                    'proceso_id' => $proceso->id,
+                    'proceso_item_id' => $item->id,
+                    'documento_anterior_id' => $anterior->documento_id,
+                    'documento_nuevo_id' => $doc->id,
+                    'novedad' => $novedad,
+                    'establecimientos_anterior' => $anterior->total_establecimientos,
+                    'cantidad_anterior' => $anterior->total_cantidad,
+                    'entregas_anterior' => $anterior->numero_entregas,
+                    'establecimientos_nuevo' => $nueva->total_establecimientos,
+                    'cantidad_nueva' => $nueva->total_cantidad,
+                    'entregas_nueva' => $nueva->numero_entregas,
+                    'user_id' => $usuario->id,
+                ]);
+                DB::table('auditoria')->insert([
+                    'user_id' => $usuario->id,
+                    'evento' => 'distribucion.reemplazada',
+                    'entidad' => 'distribuciones',
+                    'entidad_id' => $nueva->id,
+                    'valores_anteriores' => json_encode(['distribucion_id' => $anterior->id, 'documento_id' => $anterior->documento_id, 'establecimientos' => $anterior->total_establecimientos]),
+                    'valores_nuevos' => json_encode(['proceso_id' => $proceso->id, 'cum' => $analisis['cum'], 'documento_id' => $doc->id, 'establecimientos' => $nueva->total_establecimientos, 'novedad' => $novedad]),
+                ]);
+            });
+        } catch (QueryException $e) {
+            $this->descartar($ruta, $documentos);
+            throw new DomainException(trim(strtok(($e->getPrevious() ?? $e)->getMessage(), "\n")), 0, $e);
+        } catch (Throwable $e) {
+            $this->descartar($ruta, $documentos);
+            throw $e;
+        }
+    }
+
+    private function descartar(string $ruta, ServicioDocumento $documentos): void
+    {
+        Storage::disk(ServicioDocumento::DISCO)->delete($ruta);
+        $documentos->descartarRutasNuevas();
     }
 
     /** Guarda la distribucion ya validada (dentro de la transaccion de la remision). */
@@ -146,7 +269,7 @@ class ServicioDistribucion
 
         $n = (int) $distribucion->numero_entregas;
         $item = DB::table('proceso_items')->where('id', $distribucion->proceso_item_id)->first();
-        $encabezado = ['CUM', 'DESCRIPCIÓN', 'UNICODIGO', 'ENTIDAD', 'PROVINCIA', 'CANTÓN', 'PARROQUIA', 'NIVEL', 'TIPOLOGÍA', 'CANTIDAD REQUERIDA'];
+        $encabezado = ['CUM', 'DESCRIPCIÓN', 'UNICODIGO', 'ENTIDAD', 'PROVINCIA', 'CANTÓN', 'PARROQUIA', 'UBICACIÓN', 'NIVEL', 'TIPOLOGÍA', 'CANTIDAD REQUERIDA'];
         for ($p = 1; $p <= $n; $p++) {
             $encabezado[] = "PARCIAL {$p}";
         }
@@ -155,12 +278,12 @@ class ServicioDistribucion
 
         $consulta = DB::table('distribucion_lineas as l')->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')
             ->where('l.distribucion_id', $distribucion->id)->orderBy('e.codigo')
-            ->select('l.id', 'l.cantidad_requerida', 'l.modelo_compra', 'l.modelo_logistico', 'l.observaciones', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.nivel', 'e.tipologia');
+            ->select('l.id', 'l.cantidad_requerida', 'l.modelo_compra', 'l.modelo_logistico', 'l.observaciones', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.ubicacion', 'e.nivel', 'e.tipologia');
         foreach ($consulta->get()->chunk(500) as $lote) {
             $parciales = DB::table('distribucion_parciales')->whereIn('linea_id', $lote->pluck('id'))->get()->groupBy('linea_id');
             foreach ($lote as $l) {
                 $porNumero = ($parciales[$l->id] ?? collect())->pluck('cantidad', 'numero_parcial');
-                $fila = [$item->cum ?? '', $item->descripcion ?? '', $l->codigo, $l->entidad, $l->provincia, $l->canton, $l->parroquia, (int) $l->nivel, $l->tipologia, (int) $l->cantidad_requerida];
+                $fila = [$item->cum ?? '', $item->descripcion ?? '', $l->codigo, $l->entidad, $l->provincia, $l->canton, $l->parroquia, $l->ubicacion ?? '', (int) $l->nivel, $l->tipologia, (int) $l->cantidad_requerida];
                 for ($p = 1; $p <= $n; $p++) {
                     $fila[] = (int) ($porNumero[$p] ?? 0);
                 }
@@ -180,7 +303,7 @@ class ServicioDistribucion
      * @param  array<int, string>  $errores  (por referencia) novedades encontradas
      * @return array<string, mixed>|null
      */
-    private function analizarArchivo(string $ruta, string $nombre, $items, array $yaDistribuidos, array &$errores): ?array
+    private function analizarArchivo(string $ruta, string $nombre, $items, array $yaDistribuidos, array &$errores, ?int $itemEsperado = null): ?array
     {
         try {
             [$mapa, $filas] = $this->leer($ruta);
@@ -274,6 +397,12 @@ class ServicioDistribucion
         $item = $items->get($cum);
         if ($item === null) {
             $errores[] = "el CUM {$cum} no corresponde a ningún ítem del proceso (CUM del proceso: ".$items->keys()->take(5)->implode(', ').($items->count() > 5 ? '…' : '').')';
+
+            return null;
+        }
+        if ($itemEsperado !== null && (int) $item->id !== $itemEsperado) {
+            $esperado = $items->first(fn ($i) => (int) $i->id === $itemEsperado);
+            $errores[] = "el archivo corresponde al CUM {$cum}, no al ítem {$esperado?->cum} que se está reemplazando. Cárguelo en el ítem que corresponde";
 
             return null;
         }

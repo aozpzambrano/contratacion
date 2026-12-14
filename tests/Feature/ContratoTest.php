@@ -36,6 +36,8 @@ class ContratoTest extends TestCase
 
     private User $analista;
 
+    private User $abogado;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -47,6 +49,13 @@ class ContratoTest extends TestCase
         $this->administrador = User::factory()->conRoles('ADMIN_CONTRATO')->create();
         $this->otroAdministrador = User::factory()->conRoles('ADMIN_CONTRATO')->create();
         $this->analista = User::factory()->conRoles('COMPRAS_ANALISTA')->create();
+        $this->abogado = User::factory()->conRoles('ABOGADO')->create();
+    }
+
+    /** Grupo, abogado y compromiso presupuestario que Contractual registra con la orden de compra. */
+    private function datosOc(): array
+    {
+        return ['grupo' => 2, 'abogado_id' => $this->abogado->id, 'compromiso_presupuestario' => true];
     }
 
     /** Deja un proceso directamente en el estado indicado (el estado solo cambia por transicion: se habilita el cambio solo aqui). */
@@ -83,7 +92,7 @@ class ContratoTest extends TestCase
         $p = $this->procesoEn('GENERACION_ORDEN_COMPRA');
         $this->ofertaSeleccionada($p);
 
-        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-AILEP-2026-001', '2026-12-01');
+        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-AILEP-2026-001', '2026-12-01', $this->datosOc());
 
         $p = $p->fresh();
         $this->assertSame('ASIGNACION_ADMINISTRADOR', $p->estadoProceso->codigo);
@@ -100,7 +109,7 @@ class ContratoTest extends TestCase
 
         foreach ([['', ''], $this->pdfTemporal('contrato.docx'), $this->pdfTemporal('contrato.pdf', 'no es un pdf')] as $archivo) {
             try {
-                $this->contratos->legalizar($p, $this->contractual, $archivo, 'OC-001', '2026-12-01');
+                $this->contratos->legalizar($p, $this->contractual, $archivo, 'OC-001', '2026-12-01', $this->datosOc());
                 $this->fail('debio rechazar el archivo');
             } catch (DomainException) {
                 $this->assertSame('GENERACION_ORDEN_COMPRA', $p->fresh()->estadoProceso->codigo);
@@ -108,7 +117,7 @@ class ContratoTest extends TestCase
         }
 
         $this->expectException(DomainException::class);
-        $this->contratos->legalizar($p, $this->analista, $this->pdfTemporal('contrato.pdf'), 'OC-001', '2026-12-01');
+        $this->contratos->legalizar($p, $this->analista, $this->pdfTemporal('contrato.pdf'), 'OC-001', '2026-12-01', $this->datosOc());
     }
 
     public function test_solo_el_jefe_de_administradores_designa(): void
@@ -188,17 +197,22 @@ class ContratoTest extends TestCase
 
         $ver()->assertActionVisible('transicion_remitir_designacion_administrador')
             ->callAction('transicion_remitir_designacion_administrador', [])
-            ->assertHasActionErrors(['numero_orden_compra' => 'required', 'fecha_orden_compra' => 'required', 'contrato' => 'required']);
+            ->assertHasActionErrors(['numero_orden_compra' => 'required', 'fecha_orden_compra' => 'required', 'contrato' => 'required',
+                'grupo' => 'required', 'abogado_id' => 'required', 'compromiso_presupuestario' => 'required']);
         $this->assertSame('GENERACION_ORDEN_COMPRA', $p->fresh()->estadoProceso->codigo);
 
         $ver()->callAction('transicion_remitir_designacion_administrador', [
             'numero_orden_compra' => 'OC-AILEP-2026-001', 'fecha_orden_compra' => '2026-12-01',
+            'grupo' => 3, 'abogado_id' => $this->abogado->id, 'compromiso_presupuestario' => 'NO',
             'contrato' => [$archivo[0]], 'nombre_contrato' => [$archivo[0] => $archivo[1]],
         ])->assertHasNoActionErrors();
         $this->assertSame('ASIGNACION_ADMINISTRADOR', $p->fresh()->estadoProceso->codigo);
         $orden = $p->fresh()->ordenCompra;
         $this->assertSame('OC-AILEP-2026-001', $orden->numero);
         $this->assertSame('2026-12-01', $orden->fecha_orden->toDateString());
+        $this->assertSame(3, $orden->grupo);
+        $this->assertSame($this->abogado->id, (int) $orden->abogado_id);
+        $this->assertFalse($orden->compromiso_presupuestario);
     }
 
     public function test_el_jefe_de_administradores_designa_desde_la_pantalla_del_proceso(): void
@@ -240,7 +254,7 @@ class ContratoTest extends TestCase
         $p = $this->procesoEn('GENERACION_ORDEN_COMPRA');
         [$oferta, $proveedor] = $this->ofertaSeleccionada($p);
 
-        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), '  OC-2026-007  ', '2026-11-25');
+        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), '  OC-2026-007  ', '2026-11-25', $this->datosOc());
 
         $orden = $p->fresh()->ordenCompra;
         $this->assertNotNull($orden);
@@ -256,7 +270,7 @@ class ContratoTest extends TestCase
     {
         $p = $this->procesoEn('GENERACION_ORDEN_COMPRA');
         $this->ofertaSeleccionada($p);
-        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', '2026-11-25');
+        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', '2026-11-25', $this->datosOc());
 
         $this->contratos->designar($p->fresh(), $this->administrador, $this->jefeAdmin, $this->pdfTemporal('designacion.pdf'));
 
@@ -272,7 +286,7 @@ class ContratoTest extends TestCase
 
         foreach ([null, '', '   ', str_repeat('A', 61)] as $numero) {
             try {
-                $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), $numero, '2026-11-25');
+                $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), $numero, '2026-11-25', $this->datosOc());
                 $this->fail('debio rechazar el numero: '.var_export($numero, true));
             } catch (DomainException $e) {
                 $this->assertStringContainsString('número de la orden de compra', $e->getMessage());
@@ -288,7 +302,7 @@ class ContratoTest extends TestCase
         $p = $this->procesoEn('GENERACION_ORDEN_COMPRA');
 
         try {
-            $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', '2026-11-25');
+            $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', '2026-11-25', $this->datosOc());
             $this->fail('debio exigir la oferta seleccionada');
         } catch (DomainException $e) {
             $this->assertStringContainsString('oferta seleccionada', $e->getMessage());
@@ -305,7 +319,7 @@ class ContratoTest extends TestCase
 
         foreach ([null, '', 'ayer', '2026-02-30', $manana] as $fecha) {
             try {
-                $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', $fecha);
+                $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', $fecha, $this->datosOc());
                 $this->fail('debio rechazar la fecha: '.var_export($fecha, true));
             } catch (DomainException $e) {
                 $this->assertStringContainsString('fecha', $e->getMessage());
@@ -324,7 +338,7 @@ class ContratoTest extends TestCase
         $this->assertStringContainsString('orden de compra', (string) DB::selectOne('select fn_validar_proceso(?, ?::jsonb) as e', [$p->id, '{"requiere_orden_compra": true}'])->e);
 
         $this->ofertaSeleccionada($p);
-        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', '2026-11-25');
+        $this->contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-1', '2026-11-25', $this->datosOc());
         $this->assertNull(DB::selectOne('select fn_validar_proceso(?, ?::jsonb) as e', [$p->id, '{"requiere_orden_compra": true}'])->e);
     }
 }

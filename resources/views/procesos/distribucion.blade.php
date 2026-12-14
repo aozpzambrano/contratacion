@@ -19,6 +19,21 @@
         @endforeach
     </p>
     <p class="text-xs opacity-70">Archivo: {{ $distribucion->documento?->titulo }}. Se muestran los primeros {{ $limite }} establecimientos; use «Descargar Excel» para ver todos.</p>
+    @php($reemplazos = app(\App\Services\ServicioDistribucion::class)->reemplazos((int) $distribucion->proceso_item_id))
+    @if ($reemplazos->isNotEmpty())
+        <div class="rounded border p-2">
+            <p class="font-semibold">Reemplazos de esta distribución ({{ $reemplazos->count() }})</p>
+            <ul class="list-disc ps-5">
+                @foreach ($reemplazos as $r)
+                    <li>
+                        {{ \Illuminate\Support\Carbon::parse($r->created_at)->format('d/m/Y H:i') }} · {{ $r->usuario }}:
+                        {{ $r->novedad }}
+                        <span class="opacity-70">(antes: {{ number_format($r->establecimientos_anterior, 0, ',', '.') }} establecimientos, {{ $r->entregas_anterior }} entrega(s); ahora: {{ number_format($r->establecimientos_nuevo, 0, ',', '.') }} establecimientos, {{ $r->entregas_nueva }} entrega(s))</span>
+                    </li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
     <div class="overflow-x-auto">
         <table class="w-full text-left">
             <thead>
@@ -27,6 +42,7 @@
                     <th class="py-1 pe-3">Entidad</th>
                     <th class="py-1 pe-3">Provincia</th>
                     <th class="py-1 pe-3">Cantón</th>
+                    <th class="py-1 pe-3">Ubicación</th>
                     <th class="py-1 pe-3 text-right">Cantidad requerida</th>
                     @foreach (range(1, $entregas) as $n)
                         @if ($entregas > 1)
@@ -43,6 +59,7 @@
                         <td class="py-1 pe-3">{{ $linea->establecimiento->entidad }}</td>
                         <td class="py-1 pe-3">{{ $linea->establecimiento->provincia }}</td>
                         <td class="py-1 pe-3">{{ $linea->establecimiento->canton }}</td>
+                        <td class="py-1 pe-3">{{ $linea->establecimiento->ubicacion ?: '-' }}</td>
                         <td class="py-1 pe-3 text-right">{{ number_format($linea->cantidad_requerida, 0, ',', '.') }}</td>
                         @foreach (range(1, $entregas) as $n)
                             @if ($entregas > 1)

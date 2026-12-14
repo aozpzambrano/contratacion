@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Establecimientos\Schemas;
 
 use App\Models\Establecimiento;
+use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Components\Section;
@@ -31,6 +32,9 @@ class EstablecimientoForm
                     TextInput::make('provincia')->label('Provincia')->required()->maxLength(80)->datalist(fn () => $sugerencias('provincia')),
                     TextInput::make('canton')->label('Cantón')->required()->maxLength(120),
                     TextInput::make('parroquia')->label('Parroquia')->required()->maxLength(150),
+                    Textarea::make('ubicacion')->label('Ubicación')
+                        ->helperText('Ubicación exacta del establecimiento (dirección o referencia) para la entrega.')
+                        ->rows(2)->maxLength(500)->columnSpanFull(),
                     Toggle::make('activo')->label('Activo')->default(true)
                         ->helperText('Los establecimientos no se eliminan: se desactivan.'),
                 ]),

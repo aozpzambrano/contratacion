@@ -33,7 +33,12 @@ class ServicioEstablecimientos
         'parroquia' => ['PARROQUIA'],
     ];
 
-    private const LONGITUDES = ['codigo' => 20, 'entidad' => 250, 'tipologia' => 120, 'provincia' => 80, 'canton' => 120, 'parroquia' => 150];
+    /** Columnas que pueden faltar en el archivo (si no vienen, no se toca ese dato). */
+    private const OPCIONALES = [
+        'ubicacion' => ['UBICACION', 'DIRECCION'],
+    ];
+
+    private const LONGITUDES = ['codigo' => 20, 'entidad' => 250, 'tipologia' => 120, 'provincia' => 80, 'canton' => 120, 'parroquia' => 150, 'ubicacion' => 500];
 
     /** @return array{total: int, creados: int, actualizados: int, sin_cambios: int} */
     public function importar(string $ruta, string $extension, ?User $usuario = null): array
@@ -52,6 +57,10 @@ class ServicioEstablecimientos
                 if ($actual === null) {
                     $nuevos[] = $datos + ['activo' => true, 'created_at' => $ahora, 'updated_at' => $ahora];
                     continue;
+                }
+                // una ubicacion en blanco no borra la que ya tiene el establecimiento
+                if (array_key_exists('ubicacion', $datos) && $datos['ubicacion'] === null) {
+                    unset($datos['ubicacion']);
                 }
                 $cambio = false;
                 foreach ($datos as $campo => $valor) {
@@ -120,6 +129,9 @@ class ServicioEstablecimientos
             $limpio[$campo] = $this->limpiar($datos[$campo] ?? '');
         }
         $limpio['nivel'] = (int) $limpio['nivel'];
+        if (array_key_exists('ubicacion', $datos)) {
+            $limpio['ubicacion'] = $this->limpiar($datos['ubicacion']) ?: null;
+        }
 
         return $limpio;
     }
@@ -217,8 +229,17 @@ class ServicioEstablecimientos
                 $mapa[$campo] = $indice;
             }
         }
+        foreach (self::OPCIONALES as $campo => $nombres) {
+            foreach ($nombres as $nombre) {
+                $encontrado = array_search($nombre, $normalizados, true);
+                if ($encontrado !== false) {
+                    $mapa[$campo] = $encontrado;
+                    break;
+                }
+            }
+        }
         if ($faltan !== []) {
-            throw new DomainException('Faltan columnas en el encabezado: '.implode(', ', $faltan).'. Se esperan: UNICODIGO, ENTIDAD, PROVINCIA, CANTÓN, PARROQUIA, NIVEL y TIPOLOGIA.');
+            throw new DomainException('Faltan columnas en el encabezado: '.implode(', ', $faltan).'. Se esperan: UNICODIGO, ENTIDAD, PROVINCIA, CANTÓN, PARROQUIA, NIVEL y TIPOLOGIA (y, opcional, UBICACION).');
         }
 
         return $mapa;
@@ -283,7 +304,7 @@ class ServicioEstablecimientos
                 $problemas[] = 'NIVEL debe ser un número entero positivo';
             }
             foreach (self::LONGITUDES as $campo => $maximo) {
-                if (mb_strlen((string) $datos[$campo]) > $maximo) {
+                if (mb_strlen((string) ($datos[$campo] ?? '')) > $maximo) {
                     $problemas[] = strtoupper($campo)." supera {$maximo} caracteres";
                 }
             }

@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\ServicioActaProformas;
 use App\Services\ServicioCheckList;
 use App\Services\ServicioContrato;
+use App\Services\ServicioDatosOrden;
 use App\Services\ServicioDevolucionSinOfertas;
 use App\Services\ServicioDocumento;
 use App\Services\ServicioDocumentoFijo;
@@ -40,6 +41,7 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Text;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
@@ -214,6 +216,10 @@ class ViewProceso extends ViewRecord
         }
         if ($entregas->puedeRegistrarFechaReal($proceso, $usuario)) {
             $acciones[] = $this->accionFechaRealEntrega($proceso, $usuario);
+        }
+        if (app(ServicioDatosOrden::class)->puedeEditar($proceso, $usuario)) {
+            $acciones[] = $this->accionDatosOrden($proceso, $usuario);
+            $acciones[] = $this->accionSeguimientoContrato($proceso, $usuario);
         }
 
         // ...y luego los documentos de su gestion (actas provisionales, entregas, pagos...)
@@ -1062,6 +1068,7 @@ class ViewProceso extends ViewRecord
                     ->maxDate(now(config('app.zona_usuario'))->toDateString())
                     ->default($proceso->ordenCompra?->fecha_orden?->toDateString())
                     ->required(),
+                ...$this->camposDatosOrden($proceso),
             ])
             ->action(function (array $data) use ($proceso, $usuario) {
                 $archivo = $this->archivosConNombre((array) ($data['contrato'] ?? []), (array) ($data['nombre_contrato'] ?? []))[0] ?? ['', ''];
@@ -1069,7 +1076,96 @@ class ViewProceso extends ViewRecord
                     $proceso, $usuario, $archivo,
                     isset($data['numero_orden_compra']) ? (string) $data['numero_orden_compra'] : null,
                     isset($data['fecha_orden_compra']) ? (string) $data['fecha_orden_compra'] : null,
+                    $this->datosOrdenDelFormulario($data),
                 ), 'Contrato legalizado y remitido para la designación del administrador');
+            });
+    }
+
+    /** Grupo, abogado y compromiso presupuestario de la orden de compra (los registra Contractual y corrige el Administrador de Contrato). */
+    private function camposDatosOrden(Proceso $proceso): array
+    {
+        $orden = $proceso->ordenCompra;
+
+        return [
+            TextInput::make('grupo')
+                ->label('Grupo')
+                ->numeric()->integer()->minValue(1)->maxValue(ServicioDatosOrden::MAX_GRUPO)
+                ->default($orden?->grupo)
+                ->required(),
+            Select::make('abogado_id')
+                ->label('Abogado')
+                ->options(fn () => app(ServicioDatosOrden::class)->abogados()->all())
+                ->searchable()
+                ->default($orden?->abogado_id)
+                ->helperText('Usuarios con el rol Abogado.')
+                ->required(),
+            Select::make('compromiso_presupuestario')
+                ->label('Compromiso presupuestario')
+                ->options(['SI' => 'Sí', 'NO' => 'No'])
+                ->default($orden === null || $orden->compromiso_presupuestario === null ? null : ($orden->compromiso_presupuestario ? 'SI' : 'NO'))
+                ->required(),
+        ];
+    }
+
+    private function datosOrdenDelFormulario(array $data): array
+    {
+        return [
+            'grupo' => $data['grupo'] ?? null,
+            'abogado_id' => $data['abogado_id'] ?? null,
+            'compromiso_presupuestario' => $data['compromiso_presupuestario'] ?? null,
+        ];
+    }
+
+    /** Administrador de Contrato: corrige grupo, abogado y compromiso presupuestario. */
+    private function accionDatosOrden(Proceso $proceso, User $usuario): Action
+    {
+        $servicio = app(ServicioDatosOrden::class);
+
+        return Action::make('datos_orden_compra')
+            ->label('Datos de la orden de compra')
+            ->icon('heroicon-o-clipboard-document-list')
+            ->color('gray')
+            ->modalHeading('Datos de la orden de compra')
+            ->modalDescription('Grupo, abogado y compromiso presupuestario registrados al suscribir la orden de compra. Corríjalos si es necesario.')
+            ->modalSubmitActionLabel('Guardar')
+            ->schema($this->camposDatosOrden($proceso))
+            ->action(function (array $data) use ($servicio, $proceso, $usuario) {
+                $this->ejecutar(fn () => $servicio->guardarDatos($proceso, $usuario, $this->datosOrdenDelFormulario($data)), 'Datos de la orden de compra actualizados');
+            });
+    }
+
+    /** Administrador de Contrato: estado de Multas, Suspension y Tramite de pago con su observacion. */
+    private function accionSeguimientoContrato(Proceso $proceso, User $usuario): Action
+    {
+        $servicio = app(ServicioDatosOrden::class);
+        $secciones = [];
+        foreach (ServicioDatosOrden::SEGUIMIENTO as $campo => [$titulo, $inicial, $estados]) {
+            $secciones[] = Section::make($titulo)
+                ->statePath($campo)
+                ->columns(2)
+                ->schema([
+                    Select::make('estado')->label('Estado')->options($estados)->live()->required(),
+                    Textarea::make('observacion')
+                        ->label('Observación')
+                        ->rows(2)
+                        ->maxLength(2000)
+                        ->required(fn (Get $get) => filled($get('estado')) && $get('estado') !== $inicial)
+                        ->helperText('Obligatoria salvo en «'.$estados[$inicial].'».'),
+                ]);
+        }
+
+        return Action::make('seguimiento_contrato')
+            ->label('Multas, suspensión y pago')
+            ->icon('heroicon-o-scale')
+            ->color('gray')
+            ->modalHeading('Seguimiento del contrato')
+            ->modalDescription('Registre el estado de las multas, de la suspensión y del trámite de pago, con su observación.')
+            ->modalSubmitActionLabel('Guardar')
+            ->modalWidth('3xl')
+            ->fillForm(fn () => $servicio->datosSeguimiento($proceso))
+            ->schema($secciones)
+            ->action(function (array $data) use ($servicio, $proceso, $usuario) {
+                $this->ejecutar(fn () => $servicio->guardarSeguimiento($proceso, $usuario, $data), 'Seguimiento del contrato actualizado');
             });
     }
 

@@ -15,12 +15,17 @@ class OrdenCompra extends Model
 
     protected function casts(): array
     {
-        return ['fecha_orden' => 'date'];
+        return ['fecha_orden' => 'date', 'compromiso_presupuestario' => 'boolean', 'grupo' => 'integer'];
     }
 
     public function proceso(): BelongsTo
     {
         return $this->belongsTo(Proceso::class, 'proceso_id');
+    }
+
+    public function abogado(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'abogado_id');
     }
 
     public function proveedor(): BelongsTo

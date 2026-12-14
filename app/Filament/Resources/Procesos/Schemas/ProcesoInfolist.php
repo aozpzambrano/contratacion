@@ -38,6 +38,19 @@ class ProcesoInfolist
             && ! $usuario->tieneRol('COMISION_TECNICA');
     }
 
+    /** «Aplicada - observacion» del seguimiento del contrato (multas, suspension o tramite de pago). */
+    private static function estadoConObservacion(string $campo, $proceso): string
+    {
+        $orden = $proceso->ordenCompra;
+        if ($orden === null) {
+            return '-';
+        }
+        $nombre = app(\App\Services\ServicioDatosOrden::class)->nombreEstado($campo, $orden->{"{$campo}_estado"});
+        $observacion = trim((string) $orden->{"{$campo}_observacion"});
+
+        return $observacion === '' ? $nombre : "{$nombre} — {$observacion}";
+    }
+
     public static function configure(Schema $schema): Schema
     {
         return $schema->components([
@@ -90,6 +103,22 @@ class ProcesoInfolist
                         TextEntry::make('ordenCompra.numero')->label('N.º de la orden de compra')
                             ->visible(fn ($record) => $record->ordenCompra !== null),
                         TextEntry::make('ordenCompra.fecha_orden')->label('Fecha de la orden de compra')->date('d/m/Y')
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.grupo')->label('Grupo')->placeholder('-')
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.abogado.name')->label('Abogado')->placeholder('-')
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.compromiso_presupuestario')->label('Compromiso presupuestario')
+                            ->formatStateUsing(fn ($state) => $state === null ? '-' : ($state ? 'Sí' : 'No'))
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.multas_estado')->label('Multas')
+                            ->formatStateUsing(fn ($state, $record) => self::estadoConObservacion('multas', $record))
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.suspension_estado')->label('Suspensión')
+                            ->formatStateUsing(fn ($state, $record) => self::estadoConObservacion('suspension', $record))
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.tramite_pago_estado')->label('Trámite de pago')
+                            ->formatStateUsing(fn ($state, $record) => self::estadoConObservacion('tramite_pago', $record))
                             ->visible(fn ($record) => $record->ordenCompra !== null),
                         TextEntry::make('categoria_producto')->label('Medicamentos / Dispositivos (BES)')->badge()
                             ->formatStateUsing(fn ($state) => \App\Models\Proceso::CATEGORIAS_LARGO[$state] ?? $state)->placeholder('-'),

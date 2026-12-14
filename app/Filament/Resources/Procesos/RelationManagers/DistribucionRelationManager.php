@@ -2,9 +2,17 @@
 
 namespace App\Filament\Resources\Procesos\RelationManagers;
 
+use App\Filament\Resources\Procesos\Pages\ViewProceso;
 use App\Models\ProcesoItem;
+use App\Models\TipoDocumento;
 use App\Services\ServicioDistribucion;
+use App\Services\ServicioDocumento;
+use DomainException;
 use Filament\Actions\Action;
+use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Textarea;
+use Filament\Notifications\Notification;
+use Illuminate\Support\HtmlString;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
@@ -57,6 +65,44 @@ class DistribucionRelationManager extends RelationManager
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Cerrar')
                     ->modalWidth('7xl'),
+                Action::make('reemplazar')
+                    ->label('Reemplazar distribución')
+                    ->icon('heroicon-o-arrow-path')
+                    ->color('warning')
+                    ->visible(fn (ProcesoItem $record) => $record->distribucion !== null
+                        && app(ServicioDistribucion::class)->puedeReemplazar($this->getOwnerRecord(), auth()->user()))
+                    ->modalHeading(fn (ProcesoItem $record) => "Reemplazar la distribución del ítem {$record->cum}")
+                    ->modalDescription('Suba el Excel (.xlsx) corregido de este ítem y registre la novedad. Se valida completo; si algo no cuadra no cambia nada. El distributivo anterior queda en el historial.')
+                    ->modalSubmitActionLabel('Reemplazar')
+                    ->schema([
+                        FileUpload::make('archivo')
+                            ->label('Distributivo corregido (Excel .xlsx)')
+                            ->disk(ServicioDocumento::DISCO)
+                            ->directory('temporal')
+                            ->visibility('private')
+                            ->acceptedFileTypes(TipoDocumento::where('codigo', 'DISTRIBUTIVO')->first()?->mimesPermitidos()
+                                ?: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                            ->storeFileNamesIn('nombre_original')
+                            ->required(),
+                        Textarea::make('novedad')
+                            ->label('Novedad (qué se corrige y por qué)')
+                            ->required()->minLength(10)->maxLength(2000)->rows(3),
+                    ])
+                    ->action(function (array $data, ProcesoItem $record) {
+                        $ruta = is_array($data['archivo']) ? (string) array_values($data['archivo'])[0] : (string) $data['archivo'];
+                        $nombre = $data['nombre_original'] ?? basename($ruta);
+                        $nombre = is_array($nombre) ? (string) array_values($nombre)[0] : (string) $nombre;
+                        try {
+                            app(ServicioDistribucion::class)->reemplazar($this->getOwnerRecord(), $record, auth()->user(), $ruta, $nombre, (string) $data['novedad']);
+                        } catch (DomainException $e) {
+                            Notification::make()->title('No se reemplazó la distribución')
+                                ->body(new HtmlString(nl2br(e($e->getMessage()))))->danger()->persistent()->send();
+
+                            return;
+                        }
+                        Notification::make()->title('Distribución reemplazada')->success()->send();
+                        $this->redirect(ViewProceso::getUrl(['record' => $this->getOwnerRecord()]), navigate: false);
+                    }),
                 Action::make('descargar')
                     ->label('Descargar Excel')
                     ->icon('heroicon-o-arrow-down-tray')
