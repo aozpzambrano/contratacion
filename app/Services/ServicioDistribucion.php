@@ -568,13 +568,13 @@ class ServicioDistribucion
         return false;
     }
 
-    private function normalizarCum(string $cum): string
+    public function normalizarCum(string $cum): string
     {
         return strtoupper(preg_replace('/\s+/', '', trim($cum)));
     }
 
     /** UNICODIGO: texto sin espacios; un numero de Excel (101) se completa a 6 digitos (000101). */
-    private function normalizarCodigo(mixed $valor): string
+    public function normalizarCodigo(mixed $valor): string
     {
         if (is_int($valor) || (is_float($valor) && floor($valor) == $valor)) {
             return sprintf('%06d', (int) $valor);

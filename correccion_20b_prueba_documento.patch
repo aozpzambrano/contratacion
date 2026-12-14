@@ -1,0 +1,13 @@
+diff --git a/tests/Feature/CargaEntregasTest.php b/tests/Feature/CargaEntregasTest.php
+index cfee3fd..6fe2838 100644
+--- a/tests/Feature/CargaEntregasTest.php
++++ b/tests/Feature/CargaEntregasTest.php
+@@ -168,7 +168,7 @@ public function test_la_orden_deja_las_entregas_en_transito_con_lote_y_fechas():
+         $this->assertNull($datos['anterior']['lote']);
+ 
+         $doc = DB::table('documentos as d')->join('tipos_documento as t', 't.id', '=', 'd.tipo_documento_id')
+-            ->where('d.proceso_id', $this->proceso->id)->where('t.codigo', 'ORDEN_DISTRIBUCION')->first();
++            ->where('d.proceso_id', $this->proceso->id)->where('t.codigo', 'ORDEN_DISTRIBUCION')->select('d.*')->first();
+         $this->assertNotNull($doc);
+         $this->assertSame((int) $doc->id, (int) $datos['documento_id']);
+         $this->assertSame(1, DB::table('auditoria')->where('evento', 'distribucion.carga_masiva')->count());

@@ -3,11 +3,14 @@
 namespace App\Filament\Resources\Procesos\RelationManagers;
 
 use App\Models\DistribucionParcial;
+use App\Services\ServicioCargaEntregas;
+use App\Services\ServicioDocumento;
 use App\Services\ServicioEstadosEntrega;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
 use Filament\Actions\BulkActionGroup;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
@@ -18,6 +21,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\HtmlString;
 
 /**
  * Estado de cada entrega (establecimiento + parcial) de la distribucion del proceso. El Administrador de Contrato asignado
@@ -73,6 +77,66 @@ class EstadosEntregaRelationManager extends RelationManager
                 TextColumn::make('fecha_vencimiento_lote')->label('Vence lote')->date('d/m/Y')->placeholder('-')->toggleable(),
                 TextColumn::make('fecha_entrega_real')->label('Entrega real')->date('d/m/Y')->placeholder('-')->toggleable(),
                 TextColumn::make('estado_actualizado_at')->label('Actualizado')->dateTime('d/m/Y H:i')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
+            ])
+            ->headerActions([
+                Action::make('plantilla_orden')
+                    ->label('Descargar plantilla de la orden')
+                    ->icon('heroicon-o-arrow-down-tray')
+                    ->color('gray')
+                    ->visible(fn () => app(ServicioCargaEntregas::class)->puedeCargar($this->getOwnerRecord(), auth()->user()))
+                    ->action(function () {
+                        $ruta = app(ServicioCargaEntregas::class)->plantilla($this->getOwnerRecord(), ServicioCargaEntregas::ETAPA_ORDEN);
+
+                        return response()->download($ruta, 'orden_distribucion_plantilla.xlsx', [
+                            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        ])->deleteFileAfterSend(true);
+                    }),
+                Action::make('cargar_orden')
+                    ->label('Cargar orden de distribución')
+                    ->icon('heroicon-o-arrow-up-tray')
+                    ->visible(fn () => app(ServicioCargaEntregas::class)->puedeCargar($this->getOwnerRecord(), auth()->user()))
+                    ->modalHeading('Cargar la orden de distribución')
+                    ->modalDescription('El Excel actualiza lote, fecha de entrega y fecha de vencimiento del lote, y deja las entregas «En tránsito». El PDF legalizado queda como respaldo en el expediente. Se valida completo; si algo no cuadra no cambia nada. Las filas sin datos o que no estén «Por recibir» se saltan y conservan su estado.')
+                    ->modalSubmitActionLabel('Cargar')
+                    ->schema([
+                        FileUpload::make('excel')->label('Excel con los datos (.xlsx)')
+                            ->disk(ServicioDocumento::DISCO)->directory('temporal')->visibility('private')
+                            ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                            ->storeFileNamesIn('nombre_excel')->required(),
+                        FileUpload::make('pdf')->label('Orden de distribución legalizada (PDF)')
+                            ->disk(ServicioDocumento::DISCO)->directory('temporal')->visibility('private')
+                            ->acceptedFileTypes(['application/pdf'])
+                            ->storeFileNamesIn('nombre_pdf')->required(),
+                    ])
+                    ->action(function (array $data) {
+                        $un = fn ($v) => is_array($v) ? (string) array_values($v)[0] : (string) $v;
+                        $excel = $un($data['excel']);
+                        $pdf = $un($data['pdf']);
+                        try {
+                            $r = app(ServicioCargaEntregas::class)->cargar(
+                                $this->getOwnerRecord(), auth()->user(), ServicioCargaEntregas::ETAPA_ORDEN,
+                                [$excel, $un($data['nombre_excel'] ?? basename($excel))], [$pdf, $un($data['nombre_pdf'] ?? basename($pdf))],
+                            );
+                        } catch (DomainException $e) {
+                            Notification::make()->title('No se cargó la orden de distribución')
+                                ->body(new HtmlString(nl2br(e($e->getMessage()))))->danger()->persistent()->send();
+
+                            return;
+                        }
+                        $avisos = [];
+                        if ($r['pendientes'] > 0) {
+                            $avisos[] = "Quedan {$r['pendientes']} entrega(s) «Por recibir»: faltan otros establecimientos por incluir en una orden.";
+                        }
+                        if ($r['omitidas'] !== []) {
+                            $avisos[] = count($r['omitidas']).' fila(s) se saltaron y conservan su estado: '.implode(' | ', array_slice($r['omitidas'], 0, 3)).(count($r['omitidas']) > 3 ? ' …' : '');
+                        }
+                        if ($r['advertencias'] !== []) {
+                            $avisos[] = count($r['advertencias']).' advertencia(s) de datos descriptivos: '.implode(' | ', array_slice($r['advertencias'], 0, ServicioCargaEntregas::MAX_MENSAJES)).(count($r['advertencias']) > ServicioCargaEntregas::MAX_MENSAJES ? ' …' : '');
+                        }
+                        Notification::make()->title("Orden de distribución cargada: {$r['actualizadas']} entrega(s) en tránsito")
+                            ->body(new HtmlString(nl2br(e(implode("\n", $avisos)))))
+                            ->success()->persistent($avisos !== [])->send();
+                    }),
             ])
             ->filters([
                 SelectFilter::make('item')->label('Ítem (CUM)')->options($items)
