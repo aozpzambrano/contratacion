@@ -37,7 +37,9 @@ class ServicioEjecucion
 
     /** Documentos que el administrador registra durante la gestion (las actas definitiva y de terminacion van con su boton). */
     public const TIPOS_GESTION = [
-        'ACTA_ENTREGA_RECEPCION_PROVISIONAL', 'DOCUMENTO_ENTREGA', 'SOLICITUD_PAGO', 'DOCUMENTO_GESTION_CONTRATO',
+        'ACTA_ENTREGA_RECEPCION_PROVISIONAL', 'ACTA_LIBERACION', 'DOCUMENTO_ENTREGA', 'SOLICITUD_PAGO', 'DOCUMENTO_GESTION_CONTRATO',
+        'RECEPCION_TECNICA', 'ACTA_RECEPCION_CENTRO_LOGISTICO', 'ACTA_RECEPCION_ORIGEN', 'ACTA_REGULARIZACION',
+        'ACTA_PARCIAL_DEFINITIVA', 'ORDEN_DISTRIBUCION', 'PROPUESTA_ENTREGA', 'DOCUMENTO_SANITARIO_LOTE', 'FACTURA', 'INFORME_ADMINISTRACION',
     ];
 
     public function __construct(
@@ -192,7 +194,20 @@ class ServicioEjecucion
     }
 
     /** Guarda el PDF (ya legalizado) como documento: registrado sin revision y Legalizado. */
-    private function registrarDocumento(Proceso $proceso, User $usuario, TipoDocumento $tipo, ?string $titulo, array $archivo): void
+    /**
+     * Registra un PDF legalizado de un tipo concreto y devuelve el documento (lo usan las acciones que ademas actualizan datos,
+     * como el Acta de liberacion). Debe llamarse dentro de una transaccion.
+     *
+     * @param  array{0: string, 1: string}  $archivo
+     */
+    public function registrarPdf(Proceso $proceso, User $usuario, TipoDocumento $tipo, ?string $titulo, array $archivo): \App\Models\Documento
+    {
+        $this->validarPdf((string) ($archivo[0] ?? ''), (string) ($archivo[1] ?? ''), "«{$tipo->nombre}»");
+
+        return $this->registrarDocumento($proceso, $usuario, $tipo, $titulo, $archivo);
+    }
+
+    private function registrarDocumento(Proceso $proceso, User $usuario, TipoDocumento $tipo, ?string $titulo, array $archivo): \App\Models\Documento
     {
         $documento = $this->documentos->guardarInterno($proceso, $tipo, $titulo, $archivo[0], ($archivo[1] ?? '') ?: basename($archivo[0]), null, $usuario);
         $documento->refresh();
@@ -204,6 +219,8 @@ class ServicioEjecucion
             'archivo_id' => DB::table('documento_versiones')->where('id', $documento->version_actual_id)->value('archivo_id'),
         ]);
         DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$documento->id, 'legalizar_ejecucion', $usuario->id, null]);
+
+        return $documento;
     }
 
     private function validarPdf(string $ruta, string $nombre, string $que): void
@@ -225,7 +242,8 @@ class ServicioEjecucion
         }
     }
 
-    private function limpiar(array $temporales): void
+    /** Borra los archivos temporales subidos cuando la operacion no se completa. */
+    public function limpiar(array $temporales): void
     {
         Storage::disk(ServicioDocumento::DISCO)->delete(array_filter($temporales));
         $this->documentos->descartarRutasNuevas();

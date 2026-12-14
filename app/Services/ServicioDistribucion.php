@@ -91,7 +91,7 @@ class ServicioDistribucion
     /**
      * El Analista de compras del proceso (el ultimo asignado, aunque su asignacion ya se haya cerrado al cambiar de etapa)
      * puede reemplazar el distributivo de un item mientras el proceso no este finalizado.
-     * (Cuando el Administrador de Contrato empiece a registrar lotes y estados de entrega, el reemplazo se bloqueara.)
+     * (Una vez que alguna entrega del item cambia de estado, el reemplazo se bloquea: ver reemplazar().)
      */
     public function puedeReemplazar(Proceso $proceso, User $usuario): bool
     {
@@ -141,6 +141,9 @@ class ServicioDistribucion
             $novedad = trim((string) preg_replace('/\s+/u', ' ', $novedad));
             if (mb_strlen($novedad) < 10) {
                 throw new DomainException('Registre la novedad del reemplazo (al menos 10 caracteres): qué se corrige y por qué.');
+            }
+            if (app(ServicioEstadosEntrega::class)->itemConAvance((int) $item->id)) {
+                throw new DomainException('Ya hay avance de entregas registrado en este ítem: no se puede reemplazar la distribución.');
             }
             $anterior = Distribucion::where('proceso_item_id', $item->id)->first()
                 ?? throw new DomainException('El ítem no tiene distribución cargada: se genera al remitir los documentos legalizados.');

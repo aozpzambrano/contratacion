@@ -7,6 +7,7 @@ use App\Models\ProcesoItem;
 use App\Models\TipoDocumento;
 use App\Services\ServicioDistribucion;
 use App\Services\ServicioDocumento;
+use App\Services\ServicioEstadosEntrega;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\FileUpload;
@@ -52,6 +53,22 @@ class DistribucionRelationManager extends RelationManager
                     ->color(fn (string $state) => $state === 'Generada' ? 'success' : 'gray'),
                 TextColumn::make('distribucion.total_establecimientos')->label('Establecimientos')->placeholder('-')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
                 TextColumn::make('distribucion.numero_entregas')->label('Entregas')->placeholder('-'),
+                TextColumn::make('avance')->label('Avance de entregas')
+                    ->state(function (ProcesoItem $record) {
+                        if (! $record->distribucion) {
+                            return '-';
+                        }
+                        $r = app(ServicioEstadosEntrega::class)->resumenItem((int) $record->id);
+                        $total = array_sum($r);
+                        $entregadas = $r['ENTREGADO'] + $r['LIBERADO'];
+
+                        return "{$entregadas} de {$total} entregadas".($r['LIBERADO'] ? ", {$r['LIBERADO']} liberadas" : '')
+                            .($r['EN_TRANSITO'] ? ", {$r['EN_TRANSITO']} en tránsito" : '')
+                            .($r['CON_NOVEDAD'] ? ", {$r['CON_NOVEDAD']} con novedad" : '').($r['RECHAZADO'] ? ", {$r['RECHAZADO']} rechazadas" : '');
+                    })->wrap(),
+                TextColumn::make('liberado')->label('Estado del ítem')->badge()
+                    ->state(fn (ProcesoItem $record) => app(ServicioEstadosEntrega::class)->estadoItem((int) $record->id) === 'LIBERADO' ? 'Liberado' : '-')
+                    ->color(fn (string $state) => $state === 'Liberado' ? 'success' : 'gray'),
                 TextColumn::make('distribucion.documento.titulo')->label('Archivo')->placeholder('-')->wrap()->limit(40),
             ])
             ->recordActions([

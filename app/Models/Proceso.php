@@ -83,6 +83,12 @@ class Proceso extends Model
         return $this->hasOne(OrdenCompra::class, 'proceso_id')->latestOfMany();
     }
 
+    /** Entregas por establecimiento y parcial (distribucion), con su estado. */
+    public function parcialesEntrega(): HasMany
+    {
+        return $this->hasMany(DistribucionParcial::class, 'proceso_id')->orderBy('id');
+    }
+
     /** Plan de entregas del contrato, en orden. */
     public function entregas(): HasMany
     {

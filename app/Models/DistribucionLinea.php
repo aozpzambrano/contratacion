@@ -18,6 +18,11 @@ class DistribucionLinea extends Model
         return $this->belongsTo(Establecimiento::class, 'establecimiento_id');
     }
 
+    public function distribucion(): BelongsTo
+    {
+        return $this->belongsTo(Distribucion::class, 'distribucion_id');
+    }
+
     public function parciales(): HasMany
     {
         return $this->hasMany(DistribucionParcial::class, 'linea_id')->orderBy('numero_parcial');

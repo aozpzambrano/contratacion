@@ -205,6 +205,8 @@ class ServicioDocumento
         // Fase contractual y ejecucion contractual: se cargan desde los botones de esas fases
         'CONTRATO_ORDEN_COMPRA_LEGALIZADA', 'DESIGNACION_ADMINISTRADOR', 'ACTA_ENTREGA_RECEPCION_PROVISIONAL', 'ACTA_ENTREGA_RECEPCION_DEFINITIVA',
         'DOCUMENTO_ENTREGA', 'SOLICITUD_PAGO', 'DOCUMENTO_GESTION_CONTRATO', 'TERMINACION_CONTRATO',
+        'ACTA_LIBERACION', 'RECEPCION_TECNICA', 'ACTA_RECEPCION_CENTRO_LOGISTICO', 'ACTA_RECEPCION_ORIGEN', 'ACTA_REGULARIZACION',
+        'ACTA_PARCIAL_DEFINITIVA', 'ORDEN_DISTRIBUCION', 'PROPUESTA_ENTREGA', 'DOCUMENTO_SANITARIO_LOTE', 'FACTURA', 'INFORME_ADMINISTRACION',
         // El Distributivo genera la distribucion por establecimiento: solo se carga al remitir los documentos legalizados
         'DISTRIBUTIVO',
     ];
