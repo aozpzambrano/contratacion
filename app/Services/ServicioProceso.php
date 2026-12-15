@@ -154,10 +154,18 @@ class ServicioProceso
                 }
             }
 
+            $cierre = $transicion->codigo === ServicioEjecucion::TRANSICION_CERRAR_EN_SOCE
+                ? app(ServicioEjecucion::class)->validarDatosCierre($opciones['cierre'] ?? [])
+                : null;
+
             DB::select(
                 'select aplicar_transicion_proceso(?, ?, ?, ?)',
                 [$proceso->id, $transicion->codigo, $usuario->id, $comentario]
             );
+
+            if ($cierre !== null) {
+                app(ServicioEjecucion::class)->guardarDatosCierre($proceso, $usuario, $cierre);
+            }
 
             // Los documentos acompanan al proceso en la misma transaccion: si algo falla, no queda nada a medias.
             $documentos = app(ServicioDocumento::class);

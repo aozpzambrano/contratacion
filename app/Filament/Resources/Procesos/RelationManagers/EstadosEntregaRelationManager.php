@@ -233,8 +233,15 @@ class EstadosEntregaRelationManager extends RelationManager
         return $table
             ->modifyQueryUsing(fn (Builder $query) => $query->with(['linea.establecimiento', 'linea.distribucion.item']))
             ->defaultSort('id')
-            ->groups([$this->grupoEstablecimiento()])
+            ->groups([
+                $this->grupoEstablecimiento(),
+                Group::make('estado')->label('Estado')->collapsible()
+                    ->getTitleFromRecordUsing(fn (DistribucionParcial $r) => ServicioEstadosEntrega::ESTADOS[$r->estado] ?? $r->estado),
+                Group::make('numero_parcial')->label('Parcial')->collapsible()
+                    ->getTitleFromRecordUsing(fn (DistribucionParcial $r) => 'Parcial '.$r->numero_parcial),
+            ])
             ->defaultGroup('establecimiento')
+            ->groupingDirectionSettingHidden()
             ->description(fn () => app(ServicioEstadosEntrega::class)->textoResumen((int) $this->getOwnerRecord()->getKey()))
             ->paginated([25, 50, 100])
             ->defaultPaginationPageOption(50)

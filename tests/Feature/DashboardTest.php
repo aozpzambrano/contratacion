@@ -263,7 +263,7 @@ class DashboardTest extends TestCase
     {
         $t = app(ServicioEscritorio::class)->tarjetasPara($this->analista);
 
-        $this->assertSame(['por_revision', 'para_publicar', 'publicados_ofertas', 'en_designacion', 'aprobados', 'generacion_expediente'], array_keys($t['actuar']));
+        $this->assertSame(['por_revision', 'para_publicar', 'publicados_ofertas', 'en_designacion', 'aprobados', 'generacion_expediente', 'cierre_soce'], array_keys($t['actuar']));
         $this->assertSame(['comision_tecnica'], array_keys($t['seguimiento']));
     }
 

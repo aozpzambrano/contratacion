@@ -253,6 +253,7 @@ class ServicioEscritorio
         'por_designar' => ['Por designar administrador', ['ASIGNACION_ADMINISTRADOR']],
         'en_administracion' => ['En administración de contrato', ['ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE']],
         'finalizados' => ['Finalizados', ['FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'CERRADO_SOCE']],
+        'cierre_soce' => ['Pendientes de cierre en SOCE', ['PENDIENTE_CIERRE_SOCE']],
         'aprobados' => ['Aprobados (check list)', ['APROBADO']],
         'en_revision_compras' => ['En revisión en Compras', ['EN_REVISION']],
         'por_publicar' => ['Para publicación', ['LEGALIZADO', 'PARA_PUBLICAR']],
@@ -261,7 +262,7 @@ class ServicioEscritorio
     /** Tarjetas por rol, en el orden en que se muestran. */
     public const TARJETAS_POR_ROL = [
         'COMPRAS_ANALISTA' => [
-            'actuar' => ['por_revision', 'para_publicar', 'publicados_ofertas', 'en_designacion', 'aprobados', 'generacion_expediente'],
+            'actuar' => ['por_revision', 'para_publicar', 'publicados_ofertas', 'en_designacion', 'aprobados', 'generacion_expediente', 'cierre_soce'],
             'seguimiento' => ['comision_tecnica'],
         ],
         'CONTRACTUAL' => [

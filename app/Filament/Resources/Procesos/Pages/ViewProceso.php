@@ -27,6 +27,7 @@ use App\Services\ServicioRemisionCertificaciones;
 use App\Services\ServicioRemisionOfertas;
 use DomainException;
 use Filament\Actions\Action;
+use Illuminate\Support\Arr;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\CheckboxList;
@@ -35,6 +36,7 @@ use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Hidden;
+use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -187,7 +189,7 @@ class ViewProceso extends ViewRecord
                 ->schema($this->camposDeTransicion($transicion, $proceso))
                 ->action(function (array $data) use ($servicio, $proceso, $transicion, $usuario) {
                     $this->ejecutar(fn () => $servicio->aplicarTransicion(
-                        $proceso, $transicion, $usuario, $data['comentario'] ?? null, ['documentos' => $data['documentos'] ?? null]
+                        $proceso, $transicion, $usuario, $data['comentario'] ?? null, ['documentos' => $data['documentos'] ?? null, 'cierre' => Arr::only($data, ['numero_acta_final', 'fecha_acta_final', 'solicita_pago', 'fecha_solicitud_pago', 'numero_memorando_pago'])]
                     ),
                         'Estado actualizado: '.$transicion->estadoDestino->nombre);
                 });
@@ -198,7 +200,7 @@ class ViewProceso extends ViewRecord
             }
             if ($transicion->codigo === ServicioEjecucion::TRANSICION_CIERRE_SOCE) {
                 $accion->color('success')->icon('heroicon-o-check-badge')
-                    ->modalDescription('Confirme el cierre del proceso en el sistema SOCE. Con esto finaliza todo el proceso de contratación.');
+                    ->modalDescription('Confirme el cierre del proceso en el sistema SOCE. Con esto finaliza todo el proceso de contratación. '.app(ServicioEjecucion::class)->textoDatosCierre($proceso));
             }
 
             if (in_array($transicion->codigo, ['devolver_legalizacion', 'devolver_publicacion'], true)) {
@@ -928,9 +930,6 @@ class ViewProceso extends ViewRecord
             ->modalDescription('Cargue libremente los documentos PDF de la gestión del contrato (uno o varios), sin elegir tipo; cada uno queda con el nombre de su archivo.  Al terminar, use «Cerrar en el sistema SOCE».')
             ->modalSubmitActionLabel('Registrar')
             ->schema([
-                TextInput::make('titulo')
-                    ->label('Título (opcional)')
-                    ->maxLength(200),
                 FileUpload::make('archivos')
                     ->label('Documentos (PDF legalizados; puede adjuntar varios)')
                     ->disk(ServicioDocumento::DISCO)
@@ -944,7 +943,7 @@ class ViewProceso extends ViewRecord
             ->action(function (array $data) use ($servicio, $proceso, $usuario) {
                 $archivos = $this->archivosConNombre((array) ($data['archivos'] ?? []), (array) ($data['nombre_archivos'] ?? []));
                 $this->ejecutar(function () use ($servicio, $proceso, $usuario, $data, $archivos) {
-                    $servicio->registrar($proceso, $usuario, null, $data['titulo'] ?? null, $archivos);
+                    $servicio->registrar($proceso, $usuario, null, null, $archivos);
                 }, 'Documentos registrados');
             });
     }
@@ -1327,6 +1326,16 @@ class ViewProceso extends ViewRecord
         }
         if ($transicion->codigo === ServicioEjecucion::TRANSICION_CERRAR_EN_SOCE) {
             $campos[0]->label('Observación (opcional)');
+            array_unshift(
+                $campos,
+                TextInput::make('numero_acta_final')->label('Número de Acta Entrega Recepción Final')->required()->maxLength(100),
+                DatePicker::make('fecha_acta_final')->label('Fecha de Acta Entrega Recepción Final')->required()->maxDate(now()),
+                Radio::make('solicita_pago')->label('Solicitud de Pago / Envío de expediente')->options(['1' => 'Sí', '0' => 'No'])->inline()->required()->live(),
+                DatePicker::make('fecha_solicitud_pago')->label('Fecha de Solicitud de Pago / Envío de expediente')->maxDate(now())
+                    ->visible(fn (Get $get) => (string) $get('solicita_pago') === '1')->required(fn (Get $get) => (string) $get('solicita_pago') === '1'),
+                TextInput::make('numero_memorando_pago')->label('Número del Memorando Solicitud de Pago / Envío de expediente')->maxLength(100)
+                    ->visible(fn (Get $get) => (string) $get('solicita_pago') === '1')->required(fn (Get $get) => (string) $get('solicita_pago') === '1'),
+            );
         }
 
         if ($transicion->codigo === 'solicitar_correcciones') {

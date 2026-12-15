@@ -266,12 +266,59 @@ class EjecucionTest extends TestCase
         return $this->proceso->fresh()->estadoProceso->codigo;
     }
 
-    private function cerrarGestion(?string $comentario = null): void
+    private function datosCierre(array $extra = []): array
     {
-        app(ServicioProceso::class)->aplicarTransicion(
-            $this->proceso->fresh(), app(ServicioProceso::class)->transicionesDisponibles($this->proceso->fresh(), $this->administrador)->firstWhere('codigo', 'cerrar_en_soce'),
-            $this->administrador, $comentario,
+        return $extra + [
+            'numero_acta_final' => 'AER-001', 'fecha_acta_final' => '2026-12-10', 'solicita_pago' => '1',
+            'fecha_solicitud_pago' => '2026-12-12', 'numero_memorando_pago' => 'MEMO-123',
+        ];
+    }
+
+    private function cerrarGestion(?string $comentario = null, ?array $datos = null): void
+    {
+        $servicio = app(ServicioProceso::class);
+        $servicio->aplicarTransicion(
+            $this->proceso->fresh(), $servicio->transicionesDisponibles($this->proceso->fresh(), $this->administrador)->firstWhere('codigo', 'cerrar_en_soce'),
+            $this->administrador, $comentario, ['cierre' => $datos ?? $this->datosCierre()],
         );
+    }
+
+    public function test_el_cierre_exige_acta_final_y_datos_de_la_solicitud_de_pago(): void
+    {
+        $this->ejecucion->registrar($this->proceso, $this->administrador, null, null, [$this->pdfTemporal('informe.pdf')]);
+        foreach ([
+            ['numero_acta_final' => ''], ['fecha_acta_final' => null], ['fecha_acta_final' => '2099-01-01'], ['solicita_pago' => null],
+            ['fecha_solicitud_pago' => null], ['numero_memorando_pago' => ''],
+        ] as $mal) {
+            try {
+                $this->cerrarGestion(null, $this->datosCierre($mal));
+                $this->fail('Debia rechazar '.json_encode($mal));
+            } catch (DomainException) {
+                $this->assertSame('ADMINISTRACION_CONTRATO', $this->estadoDelProceso());
+            }
+        }
+        $this->assertSame(0, DB::table('cierres_contrato')->count());
+    }
+
+    public function test_sin_solicitud_de_pago_no_se_piden_fecha_ni_memorando_y_los_datos_quedan_guardados(): void
+    {
+        $this->ejecucion->registrar($this->proceso, $this->administrador, null, null, [$this->pdfTemporal('informe.pdf')]);
+        $this->cerrarGestion(null, ['numero_acta_final' => 'AER-9', 'fecha_acta_final' => '2026-12-01', 'solicita_pago' => '0']);
+        $c = DB::table('cierres_contrato')->where('proceso_id', $this->proceso->id)->first();
+        $this->assertSame('AER-9', $c->numero_acta_final);
+        $this->assertFalse((bool) $c->solicita_pago);
+        $this->assertNull($c->numero_memorando_pago);
+        $this->assertStringContainsString('AER-9', $this->ejecucion->textoDatosCierre($this->proceso));
+    }
+
+    public function test_el_cierre_sin_documento_no_guarda_los_datos(): void
+    {
+        try {
+            $this->cerrarGestion();
+            $this->fail('Debia rechazar');
+        } catch (DomainException) {
+        }
+        $this->assertSame(0, DB::table('cierres_contrato')->count());
     }
 
     public function test_no_se_puede_cerrar_en_soce_sin_un_documento_de_la_gestion(): void

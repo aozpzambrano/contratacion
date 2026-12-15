@@ -53,6 +53,84 @@ class ServicioEjecucion
         private readonly ServicioEntregas $entregas,
     ) {}
 
+    /**
+     * Datos que registra el Administrador al cerrar su gestion: acta final (numero y fecha) y solicitud de pago / envio de expediente.
+     *
+     * @return array<string, mixed> datos limpios listos para guardar
+     */
+    public function validarDatosCierre(array $d): array
+    {
+        $numero = trim((string) ($d['numero_acta_final'] ?? ''));
+        if ($numero === '' || mb_strlen($numero) > 100) {
+            throw new DomainException('Ingrese el número del Acta Entrega Recepción Final (hasta 100 caracteres).');
+        }
+        $fecha = $this->fechaDelCierre($d['fecha_acta_final'] ?? null, 'Acta Entrega Recepción Final');
+        $solicita = $d['solicita_pago'] ?? null;
+        if (! in_array($solicita, [true, false, 1, 0, '1', '0'], true)) {
+            throw new DomainException('Indique si hay Solicitud de Pago / Envío de expediente (Sí o No).');
+        }
+        $solicita = in_array($solicita, [true, 1, '1'], true);
+
+        $fechaPago = $memorando = null;
+        if ($solicita) {
+            $fechaPago = $this->fechaDelCierre($d['fecha_solicitud_pago'] ?? null, 'Solicitud de Pago / Envío de expediente');
+            $memorando = trim((string) ($d['numero_memorando_pago'] ?? ''));
+            if ($memorando === '' || mb_strlen($memorando) > 100) {
+                throw new DomainException('Ingrese el número del Memorando de Solicitud de Pago / Envío de expediente (hasta 100 caracteres).');
+            }
+        }
+
+        return [
+            'numero_acta_final' => $numero, 'fecha_acta_final' => $fecha, 'solicita_pago' => $solicita,
+            'fecha_solicitud_pago' => $fechaPago, 'numero_memorando_pago' => $memorando,
+        ];
+    }
+
+    private function fechaDelCierre(mixed $valor, string $nombre): string
+    {
+        try {
+            $f = \Illuminate\Support\Carbon::parse((string) $valor, config('app.zona_usuario', 'America/Guayaquil'))->startOfDay();
+        } catch (Throwable) {
+            throw new DomainException("Ingrese la fecha de {$nombre}.");
+        }
+        if (blank($valor)) {
+            throw new DomainException("Ingrese la fecha de {$nombre}.");
+        }
+        if ($f->gt(now(config('app.zona_usuario', 'America/Guayaquil'))->endOfDay())) {
+            throw new DomainException("La fecha de {$nombre} no puede ser futura.");
+        }
+
+        return $f->toDateString();
+    }
+
+    public function guardarDatosCierre(Proceso $proceso, User $usuario, array $d): void
+    {
+        DB::table('cierres_contrato')->updateOrInsert(['proceso_id' => $proceso->id], $d + [
+            'registrado_por' => $usuario->id, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+    }
+
+    public function datosCierre(Proceso $proceso): ?object
+    {
+        return DB::table('cierres_contrato')->where('proceso_id', $proceso->id)->first();
+    }
+
+    /** Resumen de los datos del cierre del Administrador, para mostrarlos al analista que confirma el cierre. */
+    public function textoDatosCierre(Proceso $proceso): string
+    {
+        $c = $this->datosCierre($proceso);
+        if ($c === null) {
+            return '';
+        }
+        $f = fn (?string $x) => $x ? \Illuminate\Support\Carbon::parse($x)->format('d/m/Y') : '-';
+        $texto = "Acta Entrega Recepción Final N° {$c->numero_acta_final} del {$f($c->fecha_acta_final)}. ";
+        $texto .= $c->solicita_pago
+            ? "Solicitud de pago / envío de expediente: Sí, memorando {$c->numero_memorando_pago} del {$f($c->fecha_solicitud_pago)}."
+            : 'Solicitud de pago / envío de expediente: No.';
+
+        return $texto;
+    }
+
     private function transicion(Proceso $proceso, User $usuario, string $codigo): ?TransicionProceso
     {
         return $this->procesos->transicionesDisponibles($proceso, $usuario)->firstWhere('codigo', $codigo);
