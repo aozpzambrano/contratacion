@@ -10,6 +10,7 @@ use DomainException;
 use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
 use Filament\Actions\BulkActionGroup;
+use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -18,6 +19,7 @@ use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
+use Filament\Tables\Grouping\Group;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -56,9 +58,9 @@ class EstadosEntregaRelationManager extends RelationManager
     {
         $servicio = app(ServicioCargaEntregas::class);
         $r = [];
-        foreach ([ServicioCargaEntregas::ETAPA_ORDEN, ServicioCargaEntregas::ETAPA_REAL, ServicioCargaEntregas::ETAPA_LIBERACION] as $etapa) {
+        foreach (array_filter([ServicioCargaEntregas::ETAPA_ORDEN, ServicioEstadosEntrega::liberacionHabilitada() ? ServicioCargaEntregas::ETAPA_LIBERACION : null]) as $etapa) {
             $cfg = $servicio->etapa($etapa);
-            $r[$etapa] = "{$cfg['nombre']} ({$cfg['estado_desde']} → {$cfg['estado_hacia']})";
+            $r[$etapa] = "{$cfg['nombre']} ({$cfg['estado_desde']} → {$cfg['estado_hacia']})".($etapa === ServicioCargaEntregas::ETAPA_LIBERACION ? ' · Acta de Liberación' : '');
         }
 
         return $r;
@@ -148,6 +150,81 @@ class EstadosEntregaRelationManager extends RelationManager
         ];
     }
 
+    /** @return array<int, \Filament\Schemas\Components\Component|\Filament\Forms\Components\Field> */
+    private function camposCorreccion(): array
+    {
+        return [
+            DatePicker::make('fecha')->label('Fecha real de entrega')->required()->native(false)->displayFormat('d/m/Y')
+                ->maxDate(now(ServicioEstadosEntrega::ZONA_HORARIA)->toDateString()),
+            Textarea::make('observacion')->label('Observación (qué ocurrió, p. ej. llegó otro día)')->required()->minLength(5)->maxLength(2000)->rows(3),
+        ];
+    }
+
+    private function corregirFecha(array $ids, array $data): void
+    {
+        try {
+            $n = app(ServicioEstadosEntrega::class)->corregirFechaReal(
+                $this->getOwnerRecord(), auth()->user(), $ids, (string) $data['fecha'], (string) ($data['observacion'] ?? ''),
+            );
+        } catch (DomainException $e) {
+            Notification::make()->title('No se corrigió la fecha real')->body($e->getMessage())->danger()->persistent()->send();
+
+            return;
+        }
+        Notification::make()->title("Fecha real de entrega corregida en {$n} entrega(s)")->success()->send();
+    }
+
+    private function accionCorregirFecha(): Action
+    {
+        return Action::make('corregir_fecha_real')
+            ->label('Corregir fecha real')
+            ->icon('heroicon-o-calendar-days')
+            ->color('warning')
+            ->visible(fn (DistribucionParcial $record) => $record->estado === 'ENTREGADO' && $this->puedeGestionar())
+            ->modalHeading('Corregir la fecha real de entrega')
+            ->modalDescription('La entrega pasó a «Entregado» sola, con la fecha de entrega programada. Si llegó otro día, indique la fecha real y qué ocurrió.')
+            ->fillForm(fn (DistribucionParcial $record) => ['fecha' => $record->fecha_entrega_real?->toDateString() ?? $record->fecha_entrega?->toDateString()])
+            ->schema($this->camposCorreccion())
+            ->action(fn (DistribucionParcial $record, array $data) => $this->corregirFecha([(int) $record->id], $data));
+    }
+
+    private function accionCorregirFechaMasiva(): BulkAction
+    {
+        return BulkAction::make('corregir_fecha_real_masiva')
+            ->label('Corregir fecha real de entrega')
+            ->icon('heroicon-o-calendar-days')
+            ->visible(fn () => $this->puedeGestionar())
+            ->modalHeading('Corregir la fecha real de las entregas seleccionadas')
+            ->modalDescription('Solo entregas «Entregado». Se aplica a todas (todo o nada) con la misma fecha y observación.')
+            ->deselectRecordsAfterCompletion()
+            ->schema($this->camposCorreccion())
+            ->action(fn (Collection $records, array $data) => $this->corregirFecha($records->pluck('id')->map(fn ($i) => (int) $i)->all(), $data));
+    }
+
+    /** Agrupa las entregas (parciales) por establecimiento: una cabecera por establecimiento con su avance. */
+    private function grupoEstablecimiento(): Group
+    {
+        $procesoId = (int) $this->getOwnerRecord()->getKey();
+        $cache = null;
+        $conteo = function () use (&$cache, $procesoId) {
+            return $cache ??= app(ServicioEstadosEntrega::class)->entregasPorEstablecimiento($procesoId);
+        };
+
+        return Group::make('establecimiento')
+            ->label('Establecimiento')
+            ->collapsible()
+            ->getKeyFromRecordUsing(fn (DistribucionParcial $r) => (string) $r->linea->establecimiento_id)
+            ->getTitleFromRecordUsing(fn (DistribucionParcial $r) => $r->linea->establecimiento->codigo.' - '.$r->linea->establecimiento->entidad)
+            ->getDescriptionFromRecordUsing(function (DistribucionParcial $r) use ($conteo) {
+                $c = $conteo()[(int) $r->linea->establecimiento_id] ?? ['total' => 0, 'entregadas' => 0];
+
+                return "{$c['total']} entrega(s) (parciales) · {$c['entregadas']} entregada(s)";
+            })
+            ->orderQueryUsing(fn (Builder $query, string $direction) => $query->orderBy(
+                DB::raw('(select l.establecimiento_id from distribucion_lineas l where l.id = distribucion_parciales.linea_id)'), $direction))
+            ->scopeQueryByKeyUsing(fn (Builder $query, string $key) => $query->whereHas('linea', fn (Builder $l) => $l->where('establecimiento_id', (int) $key)));
+    }
+
     public function table(Table $table): Table
     {
         $items = DB::table('proceso_items')->where('proceso_id', $this->getOwnerRecord()->getKey())->orderBy('numero_linea')->pluck('cum', 'id')->all();
@@ -156,6 +233,8 @@ class EstadosEntregaRelationManager extends RelationManager
         return $table
             ->modifyQueryUsing(fn (Builder $query) => $query->with(['linea.establecimiento', 'linea.distribucion.item']))
             ->defaultSort('id')
+            ->groups([$this->grupoEstablecimiento()])
+            ->defaultGroup('establecimiento')
             ->description(fn () => app(ServicioEstadosEntrega::class)->textoResumen((int) $this->getOwnerRecord()->getKey()))
             ->paginated([25, 50, 100])
             ->defaultPaginationPageOption(50)
@@ -172,6 +251,8 @@ class EstadosEntregaRelationManager extends RelationManager
                     ->color(fn (string $state) => ServicioEstadosEntrega::COLORES[$state] ?? 'gray'),
                 TextColumn::make('lote')->label('Lote')->placeholder('-')->toggleable(),
                 TextColumn::make('fecha_entrega')->label('Entrega programada')->date('d/m/Y')->placeholder('-')->toggleable(),
+                TextColumn::make('hora_entrega')->label('Hora de entrega')->time('H:i')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
+                TextColumn::make('bultos')->label('Bultos/cajas')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('fecha_vencimiento_lote')->label('Vence lote')->date('d/m/Y')->placeholder('-')->toggleable(),
                 TextColumn::make('fecha_entrega_real')->label('Entrega real')->date('d/m/Y')->placeholder('-')->toggleable(),
                 TextColumn::make('estado_actualizado_at')->label('Actualizado')->dateTime('d/m/Y H:i')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
@@ -184,11 +265,26 @@ class EstadosEntregaRelationManager extends RelationManager
                     ->query(fn (Builder $query, array $data) => filled($data['value'] ?? null)
                         ? $query->whereHas('linea.distribucion', fn (Builder $d) => $d->where('proceso_item_id', (int) $data['value']))
                         : $query),
-                SelectFilter::make('estado')->label('Estado')->options(ServicioEstadosEntrega::ESTADOS),
+                SelectFilter::make('estado')->label('Estado')->options(ServicioEstadosEntrega::estadosVisibles()),
+                SelectFilter::make('establecimiento')->label('Establecimiento')->searchable()
+                    ->options(fn () => DB::table('distribucion_lineas as l')->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')
+                        ->join('distribuciones as d', 'd.id', '=', 'l.distribucion_id')->where('d.proceso_id', $this->getOwnerRecord()->getKey())
+                        ->groupBy('e.id', 'e.codigo', 'e.entidad')->orderBy('e.entidad')->selectRaw("e.id, e.codigo || ' - ' || e.entidad as nombre")->pluck('nombre', 'id')->all())
+                    ->query(fn (Builder $query, array $data) => filled($data['value'] ?? null)
+                        ? $query->whereHas('linea', fn (Builder $l) => $l->where('establecimiento_id', (int) $data['value']))
+                        : $query),
+                SelectFilter::make('provincia')->label('Provincia')->searchable()
+                    ->options(fn () => DB::table('distribucion_lineas as l')->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')
+                        ->join('distribuciones as d', 'd.id', '=', 'l.distribucion_id')->where('d.proceso_id', $this->getOwnerRecord()->getKey())
+                        ->orderBy('e.provincia')->distinct()->pluck('e.provincia', 'e.provincia')->all())
+                    ->query(fn (Builder $query, array $data) => filled($data['value'] ?? null)
+                        ? $query->whereHas('linea.establecimiento', fn (Builder $e) => $e->where('provincia', (string) $data['value']))
+                        : $query),
                 SelectFilter::make('numero_parcial')->label('Parcial')
                     ->options($maxParcial > 0 ? array_combine(range(1, $maxParcial), array_map(fn ($n) => "Parcial {$n}", range(1, $maxParcial))) : []),
             ])
             ->recordActions([
+                $this->accionCorregirFecha(),
                 Action::make('historial')
                     ->label('Historial')
                     ->icon('heroicon-o-clock')
@@ -202,18 +298,33 @@ class EstadosEntregaRelationManager extends RelationManager
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
+                    $this->accionCorregirFechaMasiva(),
                     BulkAction::make('cambiar_estado')
                         ->label('Cambiar estado')
                         ->icon('heroicon-o-arrow-path')
                         ->visible(fn () => $this->puedeGestionar())
                         ->modalHeading('Cambiar el estado de las entregas seleccionadas')
-                        ->modalDescription('Se aplica a todas las entregas seleccionadas (todo o nada). «Con novedad» y «Rechazado» exigen observación.')
+                        ->modalDescription((ServicioEstadosEntrega::liberacionHabilitada() ? 'Solo «Liberado» (entregas ya «Entregado») y «Con novedad». ' : 'Solo «Con novedad». ').'«En tránsito» y «Entregado» se actualizan con el Excel y con la fecha de entrega. Se aplica a todas las seleccionadas (todo o nada); «Con novedad» exige observación.')
                         ->deselectRecordsAfterCompletion()
                         ->schema([
-                            Select::make('estado')->label('Nuevo estado')->options(ServicioEstadosEntrega::ESTADOS)->required(),
-                            Textarea::make('observacion')->label('Observación (obligatoria en «Con novedad» y «Rechazado»)')->rows(3)->maxLength(2000),
+                            Select::make('estado')->label('Nuevo estado')
+                                ->options(array_intersect_key(ServicioEstadosEntrega::ESTADOS, array_flip(ServicioEstadosEntrega::estadosMasivosActivos())))->required(),
+                            Textarea::make('observacion')->label('Observación (obligatoria en «Con novedad»)')->rows(3)->maxLength(2000),
                         ])
                         ->action(function (Collection $records, array $data) {
+                            if (! in_array((string) $data['estado'], ServicioEstadosEntrega::estadosMasivosActivos(), true)) {
+                                Notification::make()->title('Estado no permitido en forma masiva')->danger()->send();
+
+                                return;
+                            }
+                            $noEntregadas = $records->where('estado', '!=', 'ENTREGADO')->count();
+                            if ($data['estado'] === 'LIBERADO' && $noEntregadas > 0) {
+                                Notification::make()->title('No se cambió el estado')
+                                    ->body("Hay {$noEntregadas} entrega(s) que no están «Entregado». Solo se libera lo ya entregado: quítelas de la selección.")
+                                    ->danger()->persistent()->send();
+
+                                return;
+                            }
                             try {
                                 $n = app(ServicioEstadosEntrega::class)->cambiarEstado(
                                     $this->getOwnerRecord(), auth()->user(), $records->pluck('id')->all(),

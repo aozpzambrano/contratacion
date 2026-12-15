@@ -99,7 +99,7 @@ class ServicioExpedientePublicacion
     ) {}
 
     /** Estados en los que el Administrador de Contrato asignado puede generar el expediente. */
-    public const ESTADOS_ADMINISTRADOR = ['ADMINISTRACION_CONTRATO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'];
+    public const ESTADOS_ADMINISTRADOR = ['ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE', 'CERRADO_SOCE', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'];
 
     /**
      * Compras (con los documentos fijos a la vista) o la unidad requirente cuando el proceso ya esta Legalizado

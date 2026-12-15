@@ -52,21 +52,21 @@ class DistribucionRelationManager extends RelationManager
                     ->state(fn (ProcesoItem $record) => $record->distribucion ? 'Generada' : 'Sin distribución')
                     ->color(fn (string $state) => $state === 'Generada' ? 'success' : 'gray'),
                 TextColumn::make('distribucion.total_establecimientos')->label('Establecimientos')->placeholder('-')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
-                TextColumn::make('distribucion.numero_entregas')->label('Entregas')->placeholder('-'),
+                TextColumn::make('distribucion.numero_entregas')->label('Entregas (parciales)')->placeholder('-'),
                 TextColumn::make('avance')->label('Avance de entregas')
                     ->state(function (ProcesoItem $record) {
                         if (! $record->distribucion) {
                             return '-';
                         }
-                        $r = app(ServicioEstadosEntrega::class)->resumenItem((int) $record->id);
-                        $total = array_sum($r);
-                        $entregadas = $r['ENTREGADO'] + $r['LIBERADO'];
+                        $servicio = app(ServicioEstadosEntrega::class);
+                        $r = $servicio->resumenItem((int) $record->id);
+                        $a = $servicio->avanceItem((int) $record->id);
 
-                        return "{$entregadas} de {$total} entregadas".($r['LIBERADO'] ? ", {$r['LIBERADO']} liberadas" : '')
+                        return "{$a['completos']} de {$a['establecimientos']} establecimientos completos · {$a['entregadas']} de {$a['entregas']} entregas (parciales) entregadas".($r['LIBERADO'] && ServicioEstadosEntrega::liberacionHabilitada() ? ", {$r['LIBERADO']} liberadas" : '')
                             .($r['EN_TRANSITO'] ? ", {$r['EN_TRANSITO']} en tránsito" : '')
                             .($r['CON_NOVEDAD'] ? ", {$r['CON_NOVEDAD']} con novedad" : '').($r['RECHAZADO'] ? ", {$r['RECHAZADO']} rechazadas" : '');
                     })->wrap(),
-                TextColumn::make('liberado')->label('Estado del ítem')->badge()
+                TextColumn::make('liberado')->label('Estado del ítem')->badge()->visible(fn () => ServicioEstadosEntrega::liberacionHabilitada())
                     ->state(fn (ProcesoItem $record) => app(ServicioEstadosEntrega::class)->estadoItem((int) $record->id) === 'LIBERADO' ? 'Liberado' : '-')
                     ->color(fn (string $state) => $state === 'Liberado' ? 'success' : 'gray'),
                 TextColumn::make('distribucion.documento.titulo')->label('Archivo')->placeholder('-')->wrap()->limit(40),

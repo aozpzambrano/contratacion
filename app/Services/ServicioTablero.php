@@ -32,7 +32,7 @@ class ServicioTablero
         'devuelto' => ['Devuelto', 'Sin ofertas: devuelto a la Unidad Requirente', '#f97316', ['PARA_REAPERTURA', 'PARA_REPUBLICAR', 'CIERRE']],
         'comprado' => ['Comprado', 'Compra realizada', '#16a34a', [
             'GENERACION_ORDEN_COMPRA', 'ASIGNACION_ADMINISTRADOR', 'ADMINISTRACION_CONTRATO',
-            'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO',
+            'PENDIENTE_CIERRE_SOCE', 'CERRADO_SOCE', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO',
         ]],
     ];
 

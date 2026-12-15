@@ -246,7 +246,7 @@ class ServicioGerente
             ->when(
                 $this->esDevueltos($filtros),
                 fn ($q) => $q->whereIn('e.codigo', self::ESTADOS_DEVUELTOS),
-                fn ($q) => $q->whereNotIn('e.codigo', array_merge(['INICIO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'], self::ESTADOS_DEVUELTOS))
+                fn ($q) => $q->whereNotIn('e.codigo', array_merge(['INICIO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'PENDIENTE_CIERRE_SOCE', 'CERRADO_SOCE'], self::ESTADOS_DEVUELTOS))
             )
             ->whereNotExists(fn ($s) => $s->select(DB::raw(1))->from('ordenes_compra as oc')->whereColumn('oc.proceso_id', 'p.id'))
             ->whereIn('p.id', Proceso::query()->visiblesPara($usuario)->select('procesos.id'));

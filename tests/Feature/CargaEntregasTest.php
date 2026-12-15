@@ -16,6 +16,7 @@ use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Carbon;
 use Livewire\Livewire;
 use OpenSpout\Reader\XLSX\Reader;
 use Tests\Feature\Concerns\CreaProcesos;
@@ -50,6 +51,7 @@ class CargaEntregasTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['entregas.liberacion_habilitada' => true]); // las pruebas de «Liberado»; la prueba de ocultamiento lo desactiva
         Storage::fake(ServicioDocumento::DISCO);
         $this->estados = app(ServicioEstadosEntrega::class);
         $this->unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
@@ -407,138 +409,276 @@ class CargaEntregasTest extends TestCase
             ->assertDontSee('Cargar archivo');
     }
 
-    // ---- fechas reales de entrega: En transito -> Entregado ----
-
-    /** Excel de fechas reales: [lote, fecha real, vencimiento] por parcial; sustituye el titulo FECHA DE ENTREGA por FECHA REAL DE ENTREGA. */
-    private function filasReales(array $datos, array $cambios = []): array
-    {
-        $filas = $this->filas($datos, $cambios);
-        $filas[0][13] = 'FECHA REAL DE ENTREGA';
-
-        return $filas;
-    }
-
-    private function cargarReal(array $filas, ?array $pdf = null): array
-    {
-        return $this->carga->cargar($this->proceso, $this->administrador, 'real', $this->xlsxTemporal($filas, 'fechas_reales.xlsx'), $pdf ?? []);
-    }
+    // ---- entrega automatica: En transito -> Entregado el dia de la fecha de entrega, a las 12:00 ----
 
     private function enTransito(): void
     {
         $this->cargar($this->filas($this->todasConDatos()));
     }
 
-    public function test_las_fechas_reales_dejan_las_entregas_entregadas_y_reemplazan_lote_y_vencimiento(): void
+    private function ecuador(string $fechaHora): Carbon
+    {
+        return Carbon::parse($fechaHora, 'America/Guayaquil');
+    }
+
+    public function test_antes_de_las_12_del_dia_de_entrega_no_cambia_y_a_las_12_si(): void
+    {
+        $this->enTransito(); // fecha de entrega 20/12/2026
+
+        $this->assertSame(0, $this->estados->entregarVencidas($this->ecuador('2026-12-20 11:59')));
+        $this->assertSame(0, $this->estados->entregarVencidas($this->ecuador('2026-12-19 23:59')));
+        $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'EN_TRANSITO')->count());
+
+        $this->assertSame(4, $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00')));
+        $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'ENTREGADO')->count());
+        $this->assertSame(0, $this->estados->entregarVencidas($this->ecuador('2026-12-20 13:00')), 'no se repite');
+    }
+
+    public function test_la_fecha_real_es_la_fecha_de_entrega_y_el_historial_dice_que_fue_automatico(): void
     {
         $this->enTransito();
-        $r = $this->cargarReal($this->filasReales(array_fill(0, 4, ['L-99', '22/12/2026', '31/12/2028'])));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
 
-        $this->assertSame(4, $r['actualizadas']);
-        $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'ENTREGADO')->count());
         $p = DB::table('distribucion_parciales')->orderBy('id')->first();
-        $this->assertSame('L-99', $p->lote);
-        $this->assertSame('2026-12-22', $p->fecha_entrega_real);
-        $this->assertSame('2028-12-31', $p->fecha_vencimiento_lote);
-        $this->assertSame('2026-12-20', $p->fecha_entrega, 'la fecha programada se conserva');
-
+        $this->assertSame('2026-12-20', $p->fecha_entrega_real);
+        $this->assertSame('L-01', $p->lote, 'no cambia el lote');
         $h = DB::table('distribucion_estados_historial')->where('parcial_id', $p->id)->orderByDesc('id')->first();
+        $this->assertNull($h->user_id);
         $this->assertSame('EN_TRANSITO', $h->estado_anterior);
         $this->assertSame('ENTREGADO', $h->estado_nuevo);
-        $datos = json_decode($h->datos, true);
-        $this->assertSame('real', $datos['origen']);
-        $this->assertSame('L-01', $datos['anterior']['lote']);
-        $this->assertSame('L-99', $datos['nuevo']['lote']);
-        $this->assertNull($datos['documento_id']);
+        $this->assertSame('automatico', json_decode($h->datos, true)['origen']);
+        $this->assertSame('Sistema (automático)', $this->estados->historial((int) $p->id)->first()->usuario);
+        $this->assertSame(1, DB::table('auditoria')->where('evento', 'distribucion.entrega_automatica')->count());
     }
 
-    public function test_el_pdf_de_respaldo_es_opcional_y_si_se_adjunta_queda_en_el_expediente(): void
+    public function test_si_la_fecha_ya_paso_se_pone_al_dia_y_lo_futuro_y_lo_no_despachado_no_se_toca(): void
     {
-        $this->enTransito();
-        $this->cargarReal($this->filasReales(array_fill(0, 2, ['L-02', '22/12/2026', '31/12/2028'])));
-        $this->assertSame(0, DB::table('documentos as d')->join('tipos_documento as t', 't.id', '=', 'd.tipo_documento_id')->where('t.codigo', 'DOCUMENTO_ENTREGA')->count());
-
-        $datos = array_fill(0, 4, ['', '', '']);
-        $datos[2] = ['L-03', '23/12/2026', '31/12/2028'];
-        $datos[3] = ['L-03', '23/12/2026', '31/12/2028'];
-        $r = $this->cargarReal($this->filasReales($datos), $this->pdfTemporal('respaldo.pdf'));
-        $this->assertSame(2, $r['actualizadas']);
-        $this->assertSame(1, DB::table('documentos as d')->join('tipos_documento as t', 't.id', '=', 'd.tipo_documento_id')->where('t.codigo', 'DOCUMENTO_ENTREGA')->count());
-    }
-
-    public function test_las_filas_que_no_estan_en_transito_se_saltan(): void
-    {
+        $this->cargar($this->filas([['L-01', '20/12/2026', '30/06/2028'], ['L-01', '22/12/2026', '30/06/2028'], ['', '', ''], ['', '', '']]));
         $ids = DB::table('distribucion_parciales')->orderBy('id')->pluck('id')->all();
-        $datos = $this->todasConDatos();
-        $datos[2] = ['', '', ''];
-        $datos[3] = ['', '', ''];
-        $this->cargar($this->filas($datos)); // solo las dos primeras quedan en transito
 
-        $r = $this->cargarReal($this->filasReales(array_fill(0, 4, ['L-04', '22/12/2026', '31/12/2028'])));
+        $this->assertSame(1, $this->estados->entregarVencidas($this->ecuador('2026-12-21 08:00')), 'la del 20 ya paso; la del 22 no');
+        $this->assertSame('ENTREGADO', DB::table('distribucion_parciales')->where('id', $ids[0])->value('estado'));
+        $this->assertSame('EN_TRANSITO', DB::table('distribucion_parciales')->where('id', $ids[1])->value('estado'));
+        $this->assertSame('POR_RECIBIR', DB::table('distribucion_parciales')->where('id', $ids[2])->value('estado'));
+    }
+
+    public function test_el_comando_programado_existe_y_corre(): void
+    {
+        $this->artisan('entregas:actualizar-entregadas')->assertSuccessful();
+    }
+
+    public function test_el_administrador_corrige_la_fecha_real_con_observacion_y_queda_historial(): void
+    {
+        Carbon::setTestNow($this->ecuador('2026-12-30 10:00')); // despues de las fechas de entrega de la prueba
+        $this->enTransito();
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $ids = DB::table('distribucion_parciales')->orderBy('id')->pluck('id')->all();
+
+        $n = $this->estados->corregirFechaReal($this->proceso, $this->administrador, [$ids[0], $ids[1]], '2026-12-21', 'Llegó un día después por el paro de transporte');
+        $this->assertSame(2, $n);
+        $p = DB::table('distribucion_parciales')->where('id', $ids[0])->first();
+        $this->assertSame('ENTREGADO', $p->estado);
+        $this->assertSame('2026-12-21', $p->fecha_entrega_real);
+        $this->assertSame('2026-12-20', $p->fecha_entrega, 'la fecha programada no se toca');
+        $h = DB::table('distribucion_estados_historial')->where('parcial_id', $ids[0])->orderByDesc('id')->first();
+        $this->assertSame($this->administrador->id, (int) $h->user_id);
+        $datos = json_decode($h->datos, true);
+        $this->assertSame('correccion_fecha_real', $datos['origen']);
+        $this->assertSame('2026-12-20', $datos['anterior']['fecha_entrega_real']);
+        $this->assertSame('2026-12-21', $datos['nuevo']['fecha_entrega_real']);
+    }
+
+    public function test_la_correccion_valida_observacion_fecha_estado_y_usuario(): void
+    {
+        Carbon::setTestNow($this->ecuador('2026-12-30 10:00')); // despues de las fechas de entrega de la prueba
+        $this->enTransito();
+        $ids = DB::table('distribucion_parciales')->orderBy('id')->pluck('id')->all();
+        $casos = [
+            'no están «Entregado»' => fn () => $this->estados->corregirFechaReal($this->proceso, $this->administrador, [$ids[0]], '2026-12-21', 'Llegó otro día'),
+        ];
+        foreach ($casos as $mensaje => $f) {
+            try {
+                $f();
+                $this->fail('Debia rechazar');
+            } catch (DomainException $e) {
+                $this->assertStringContainsString($mensaje, $e->getMessage());
+            }
+        }
+
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $malos = [
+            'observación' => ['2026-12-21', ' hola'],
+            'futura' => ['2999-01-01', 'Llegó otro día'],
+            'válida' => ['21/12/2026', 'Llegó otro día'],
+            'ya tienen esa fecha' => ['2026-12-20', 'Llegó otro día'],
+        ];
+        foreach ($malos as $mensaje => [$fecha, $obs]) {
+            try {
+                $this->estados->corregirFechaReal($this->proceso, $this->administrador, [$ids[0]], $fecha, $obs);
+                $this->fail("Debia rechazar: {$mensaje}");
+            } catch (DomainException $e) {
+                $this->assertStringContainsString($mensaje, $e->getMessage());
+            }
+        }
+        $this->expectException(DomainException::class);
+        $this->estados->corregirFechaReal($this->proceso, $this->unidad, [$ids[0]], '2026-12-21', 'Llegó otro día');
+    }
+
+    public function test_la_pantalla_corrige_la_fecha_real_de_una_entrega(): void
+    {
+        Carbon::setTestNow($this->ecuador('2026-12-30 10:00')); // despues de las fechas de entrega de la prueba
+        $this->enTransito();
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $registro = $this->proceso->parcialesEntrega()->orderBy('id')->first();
+        $this->actingAs($this->administrador);
+        Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->assertTableActionVisible('corregir_fecha_real', $registro)
+            ->callTableAction('corregir_fecha_real', $registro, ['fecha' => '2026-12-22', 'observacion' => 'Llegó dos días después']);
+        $this->assertSame('2026-12-22', DB::table('distribucion_parciales')->where('id', $registro->id)->value('fecha_entrega_real'));
+    }
+
+    // ---- orden de distribucion con el formato real: parcial por cantidad, varios lotes y datos opcionales ----
+
+    private const ENCABEZADO_ORDEN = ['CUM/CUDIM', 'DESCRIPCIÓN', 'MED/DM', 'UNICODIGO', 'ESTABLECIMIENTO', 'PROVINCIA', 'CANTON', 'PARROQUIA', 'NIVEL', '+TIPO_ENTIDAD', 'CANTIDAD REQUERIDA',
+        'MODELO DE COMPRA', 'ESTRATEGIA', 'OBSERVACIONES (CPL)', "CANTIDAD A ENTREGAR\n(UNIDADES) ", 'BULTOS/CAJAS', 'Lote', 'VALOR UNITARIO', 'VALOR TOTAL',
+        'FECHA ELABORACION', 'FECHA EXPIRACIÓN', 'FECHA DESPACHO', 'FECHA DE ENTREGA ', 'HORA DE ENTREGA'];
+
+    /**
+     * Excel de orden con el formato del usuario (sin columna PARCIAL). Cada dato: [codigo, cantidad a entregar, lote, elaboracion, expiracion, entrega, hora, bultos, valor unitario, valor total].
+     */
+    private function filasOrden(array $datos): array
+    {
+        $filas = [self::ENCABEZADO_ORDEN];
+        foreach ($datos as [$codigo, $cantidad, $lote, $elabora, $vence, $entrega, $hora, $bultos, $vu, $vt]) {
+            $e = DB::table('establecimientos')->where('codigo', $codigo)->first();
+            $requerida = (int) DB::table('distribucion_lineas')->where('establecimiento_id', $e->id)->value('cantidad_requerida');
+            $filas[] = ['CUM-X', 'Item de prueba CUM-X', 'MED', $codigo, $e->entidad, $e->provincia, $e->canton, $e->parroquia, $e->nivel, $e->tipologia, $requerida,
+                null, null, null, $cantidad, $bultos, $lote, $vu, $vt, $elabora, $vence, null, $entrega, $hora];
+        }
+        $filas[] = ['TOTAL', null, null, null, null, null, null, null, null, null, 100];
+
+        return $filas;
+    }
+
+    private function cargarOrden(array $filas): array
+    {
+        return $this->carga->cargar($this->proceso, $this->administrador, 'orden', $this->xlsxTemporal($filas, 'orden_real.xlsx'), $this->pdfTemporal('orden_legalizada.pdf'));
+    }
+
+    private function parcialDe(string $codigo, int $numero): object
+    {
+        return DB::table('distribucion_parciales as p')->join('distribucion_lineas as l', 'l.id', '=', 'p.linea_id')
+            ->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')->where('e.codigo', $codigo)->where('p.numero_parcial', $numero)->select('p.*')->first();
+    }
+
+    public function test_la_orden_con_formato_real_identifica_el_parcial_por_la_cantidad_y_guarda_varios_lotes(): void
+    {
+        $r = $this->cargarOrden($this->filasOrden([
+            ['T0001', 20, "87260120AD\n87260210AA\n87260283AB", "1/4/2026\n01/05/2026\n01/07/2026", "31/3/2028\n30/04/2028\n30/06/2028", '20/12/2026', '11:00', 30, 28.1, 33720],
+            ['T0002', 30, '87260283AB', 46204, 46934, '22/12/2026', '14.00', 12, 28.1, 22480],
+        ]));
+
         $this->assertSame(2, $r['actualizadas']);
-        $this->assertCount(2, $r['omitidas']);
-        $this->assertStringContainsString('Por recibir', $r['omitidas'][0]);
-        $this->assertSame(['ENTREGADO', 'ENTREGADO', 'POR_RECIBIR', 'POR_RECIBIR'], DB::table('distribucion_parciales')->orderBy('id')->pluck('estado')->all());
-        $this->assertSame($ids[2], (int) DB::table('distribucion_parciales')->where('estado', 'POR_RECIBIR')->orderBy('id')->value('id'));
+        $a = $this->parcialDe('T0001', 1);
+        $this->assertSame('EN_TRANSITO', $a->estado);
+        $this->assertSame('87260120AD / 87260210AA / 87260283AB', $a->lote);
+        $this->assertSame('2028-03-31', $a->fecha_vencimiento_lote, 'queda el vencimiento mas proximo');
+        $this->assertSame('2026-12-20', $a->fecha_entrega);
+        $this->assertSame('11:00:00', $a->hora_entrega);
+        $this->assertSame(30, (int) $a->bultos);
+        $this->assertEquals(33720.0, (float) $a->valor_total);
+
+        $lotes = DB::table('distribucion_parcial_lotes')->where('parcial_id', $a->id)->orderBy('orden')->get();
+        $this->assertCount(3, $lotes);
+        $this->assertSame('87260210AA', $lotes[1]->lote);
+        $this->assertSame('2026-05-01', $lotes[1]->fecha_elaboracion);
+        $this->assertSame('2028-04-30', $lotes[1]->fecha_vencimiento);
+
+        $b = $this->parcialDe('T0002', 2);
+        $this->assertSame('EN_TRANSITO', $b->estado);
+        $this->assertSame('14:00:00', $b->hora_entrega);
+        $lote = DB::table('distribucion_parcial_lotes')->where('parcial_id', $b->id)->first();
+        $this->assertSame('2026-07-01', $lote->fecha_elaboracion);
+        $this->assertSame('2028-06-30', $lote->fecha_vencimiento);
+
+        // los demas parciales siguen por recibir
+        $this->assertSame(2, DB::table('distribucion_parciales')->where('estado', 'POR_RECIBIR')->count());
+        $this->assertSame('POR_RECIBIR', $this->parcialDe('T0001', 2)->estado);
     }
 
-    public function test_el_vencimiento_debe_ser_posterior_a_la_fecha_real(): void
+    public function test_acepta_el_archivo_de_distribucion_con_los_encabezados_del_usuario(): void
     {
-        $this->enTransito();
-        try {
-            $this->cargarReal($this->filasReales(array_fill(0, 4, ['L-05', '22/12/2026', '21/12/2026'])));
-            $this->fail('Debia rechazar');
-        } catch (DomainException $e) {
-            $this->assertStringContainsString('posterior a la FECHA REAL DE ENTREGA', $e->getMessage());
+        // encabezados del archivo «distribucion_..._entrega_parcial1.xlsx»: CUM, ENTIDAD, CANTÓN, TIPOLOGÍA, sin MED/DM, con PARCIAL 1 / PARCIAL 2
+        $filas = [['CUM', 'DESCRIPCIÓN', 'UNICODIGO', 'ENTIDAD', 'PROVINCIA', 'CANTÓN', 'PARROQUIA', 'UBICACIÓN', 'NIVEL', 'TIPOLOGÍA', 'CANTIDAD REQUERIDA',
+            'PARCIAL 1', 'PARCIAL 2', 'MODELO DE COMPRA', 'MODELO LOGÍSTICO', 'OBSERVACIONES', "CANTIDAD A ENTREGAR\n(UNIDADES) ", 'BULTOS/CAJAS', 'Lote',
+            'VALOR UNITARIO', 'VALOR TOTAL', 'FECHA ELABORACION', 'FECHA EXPIRACIÓN', 'FECHA DESPACHO', 'FECHA DE ENTREGA ', 'HORA DE ENTREGA']];
+        foreach (['T0001', 'T0002'] as $codigo) {
+            $e = DB::table('establecimientos')->where('codigo', $codigo)->first();
+            $requerida = (int) DB::table('distribucion_lineas')->where('establecimiento_id', $e->id)->value('cantidad_requerida');
+            $filas[] = ['CUM-X', 'Item de prueba CUM-X', $codigo, $e->entidad, $e->provincia, $e->canton, $e->parroquia, null, $e->nivel, $e->tipologia, $requerida,
+                20, 30, null, null, null, 20, 30, "87260120AD\n87260210AA\n87260283AB", 0.17, 3.4, "1/4/2026\n01/05/2026\n01/07/2026", "31/3/2028\n30/04/2028\n30/06/2028", null, '20/12/2026', '14.00'];
         }
-        $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'EN_TRANSITO')->count());
+        $r = $this->cargarOrden($filas);
+
+        $this->assertSame(2, $r['actualizadas']);
+        $this->assertSame('EN_TRANSITO', $this->parcialDe('T0001', 1)->estado);
+        $this->assertSame('EN_TRANSITO', $this->parcialDe('T0002', 1)->estado);
+        $this->assertSame('14:00:00', $this->parcialDe('T0002', 1)->hora_entrega);
     }
 
-    public function test_el_excel_de_la_orden_no_sirve_para_las_fechas_reales(): void
+    public function test_la_misma_cantidad_en_dos_filas_toma_un_parcial_distinto_cada_vez(): void
     {
-        $this->enTransito();
-        try {
-            $this->cargarReal($this->filas($this->todasConDatos()));
-            $this->fail('Debia rechazar');
-        } catch (DomainException $e) {
-            $this->assertStringContainsString('FECHA REAL DE ENTREGA', $e->getMessage());
-        }
+        DB::table('distribucion_parciales')->whereIn('id', [$this->parcialDe('T0001', 1)->id, $this->parcialDe('T0001', 2)->id])->update(['cantidad' => 25]);
+        $r = $this->cargarOrden($this->filasOrden([
+            ['T0001', 25, 'L-A', '01/05/2026', '30/04/2028', '20/12/2026', null, null, null, null],
+            ['T0001', 25, 'L-B', '01/05/2026', '30/04/2028', '20/12/2026', null, null, null, null],
+        ]));
+        $this->assertSame(2, $r['actualizadas']);
+        $this->assertSame('L-A', $this->parcialDe('T0001', 1)->lote);
+        $this->assertSame('L-B', $this->parcialDe('T0001', 2)->lote);
+        $this->assertNull($this->parcialDe('T0001', 1)->hora_entrega, 'sin dato en el Excel no se guarda');
     }
 
-    public function test_sin_entregas_en_transito_no_hay_nada_que_actualizar(): void
+    public function test_si_ningun_parcial_tiene_esa_cantidad_se_rechaza_y_se_indican_los_parciales(): void
     {
         try {
-            $this->cargarReal($this->filasReales(array_fill(0, 4, ['L-06', '22/12/2026', '31/12/2028'])));
+            $this->cargarOrden($this->filasOrden([['T0001', 1200, 'L-A', '01/05/2026', '30/04/2028', '20/12/2026', null, null, null, null]]));
             $this->fail('Debia rechazar');
         } catch (DomainException $e) {
-            $this->assertStringContainsString('no actualiza ninguna entrega', $e->getMessage());
+            $this->assertStringContainsString('no hay un parcial de 1200 unidades', $e->getMessage());
+            $this->assertStringContainsString('20, 30', $e->getMessage());
         }
         $this->sinCambios();
     }
 
-    public function test_la_plantilla_de_fechas_reales_trae_las_entregas_en_transito_con_su_lote(): void
+    public function test_valida_lotes_y_fechas_de_la_orden_real(): void
     {
-        $this->enTransito();
-        $ruta = $this->carga->plantilla($this->proceso, 'real');
-        $lector = new Reader;
-        $lector->open($ruta);
-        $filas = [];
-        foreach ($lector->getSheetIterator() as $hoja) {
-            foreach ($hoja->getRowIterator() as $fila) {
-                $filas[] = $fila->toArray();
-            }
-            break;
+        $casos = [
+            'hay 2 lote(s) y 1 fecha(s) de expiración' => [['T0001', 20, "A\nB", '01/05/2026', '30/04/2028', '20/12/2026', null, null, null, null]],
+            'hay 2 lote(s) y 1 fecha(s) de elaboración' => [['T0001', 20, "A\nB", '01/05/2026', "30/04/2028\n30/05/2028", '20/12/2026', null, null, null, null]],
+            'lotes repetidos' => [['T0001', 20, "A\nA", "01/05/2026\n01/05/2026", "30/04/2028\n30/05/2028", '20/12/2026', null, null, null, null]],
+            'elaboración del lote A debe ser anterior' => [['T0001', 20, 'A', '01/05/2029', '30/04/2028', '20/12/2026', null, null, null, null]],
+            'posterior a la FECHA DE ENTREGA' => [['T0001', 20, 'A', '01/05/2026', '19/12/2026', '20/12/2026', null, null, null, null]],
+            'HORA DE ENTREGA' => [['T0001', 20, 'A', '01/05/2026', '30/04/2028', '20/12/2026', '25:61', null, null, null]],
+            'BULTOS/CAJAS' => [['T0001', 20, 'A', '01/05/2026', '30/04/2028', '20/12/2026', null, 'muchos', null, null]],
+            'VALOR TOTAL' => [['T0001', 20, 'A', '01/05/2026', '30/04/2028', '20/12/2026', null, null, null, 'caro']],
+        ];
+        foreach ($casos as $mensaje => $datos) {
+            $this->rechaza($this->filasOrden($datos), $mensaje);
         }
-        $lector->close();
-        @unlink($ruta);
+    }
 
-        $this->assertSame('CANTIDAD DEL PARCIAL', $filas[0][12]);
-        $this->assertSame('FECHA REAL DE ENTREGA', $filas[0][14]);
-        $this->assertCount(5, $filas);
-        $this->assertSame('PARCIAL 1', $filas[1][11]);
-        $this->assertSame(20, (int) $filas[1][12]);
-        $this->assertSame('L-01', $filas[1][13]);
-        $this->assertSame('30/06/2028', $filas[1][15]);
-        $this->assertSame('', (string) $filas[1][14]);
+    public function test_una_nueva_orden_no_toca_entregas_que_ya_no_estan_por_recibir(): void
+    {
+        $this->cargarOrden($this->filasOrden([['T0001', 20, "A\nB", "01/05/2026\n01/06/2026", "30/04/2028\n30/05/2028", '20/12/2026', null, null, null, null]]));
+        try {
+            $this->cargarOrden($this->filasOrden([['T0001', 20, 'C', '01/05/2026', '30/04/2028', '21/12/2026', null, null, null, null]]));
+            $this->fail('Debia rechazar');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('no actualiza ninguna entrega', $e->getMessage());
+        }
+        $this->assertSame('A / B', $this->parcialDe('T0001', 1)->lote);
+        $this->assertSame(2, DB::table('distribucion_parcial_lotes')->where('parcial_id', $this->parcialDe('T0001', 1)->id)->count());
     }
 
     // ---- acta de liberacion: Entregado -> Liberado ----
@@ -569,7 +709,7 @@ class CargaEntregasTest extends TestCase
     private function entregadas(): void
     {
         $this->enTransito();
-        $this->cargarReal($this->filasReales(array_fill(0, 4, ['L-07', '22/12/2026', '31/12/2028'])));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
     }
 
     private function cargarLiberacion(array $filas, ?array $pdf = null): array
@@ -591,7 +731,7 @@ class CargaEntregasTest extends TestCase
         $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'LIBERADO')->count());
         $this->assertSame(1, $this->totalDocumentos('ACTA_LIBERACION'));
         $p = DB::table('distribucion_parciales')->orderBy('id')->first();
-        $this->assertSame('L-07', $p->lote, 'la liberacion no cambia los datos');
+        $this->assertSame('L-01', $p->lote, 'la liberacion no cambia los datos');
         $h = DB::table('distribucion_estados_historial')->where('parcial_id', $p->id)->orderByDesc('id')->first();
         $this->assertSame('ENTREGADO', $h->estado_anterior);
         $this->assertSame('LIBERADO', $h->estado_nuevo);
@@ -629,9 +769,8 @@ class CargaEntregasTest extends TestCase
     {
         $this->enTransito();
         $ids = DB::table('distribucion_parciales')->orderBy('id')->pluck('id')->all();
-        $datos = array_fill(0, 4, ['', '', '']);
-        $datos[0] = ['L-08', '22/12/2026', '31/12/2028'];
-        $this->cargarReal($this->filasReales($datos));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        DB::table('distribucion_parciales')->whereIn('id', [$ids[1], $ids[2], $ids[3]])->update(['estado' => 'EN_TRANSITO']);
 
         $r = $this->cargarLiberacion($this->filasLiberacion());
         $this->assertSame(1, $r['actualizadas']);

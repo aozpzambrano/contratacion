@@ -6,6 +6,7 @@ use App\Models\Proceso;
 use App\Models\User;
 use DomainException;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -130,11 +131,184 @@ class ServicioEstadosEntrega
     public function historial(int $parcialId): Collection
     {
         return DB::table('distribucion_estados_historial as h')
-            ->join('users as u', 'u.id', '=', 'h.user_id')
+            ->leftJoin('users as u', 'u.id', '=', 'h.user_id')
             ->where('h.parcial_id', $parcialId)
             ->orderByDesc('h.id')
-            ->select('h.*', 'u.name as usuario')
+            ->select('h.*')->selectRaw("coalesce(u.name, 'Sistema (automático)') as usuario")
             ->get();
+    }
+
+    public const ZONA_HORARIA = 'America/Guayaquil';
+
+    /** Hora local (24 h) a partir de la cual, el dia de la fecha de entrega, la entrega pasa sola a «Entregado». */
+    public const HORA_ENTREGA_AUTOMATICA = 12;
+
+    /**
+     * Pasa a «Entregado» las entregas «En transito» cuya fecha de entrega ya llego: el dia de la fecha, desde las 12:00 (hora de
+     * Ecuador), o antes si la fecha ya paso. La fecha real queda igual a la fecha de entrega programada; el historial anota que fue
+     * automatico (sin usuario). El Administrador puede corregir la fecha real con una observacion (corregirFechaReal).
+     *
+     * @return int entregas actualizadas
+     */
+    public function entregarVencidas(?Carbon $ahora = null): int
+    {
+        $ahora = ($ahora ?? now())->copy()->setTimezone(self::ZONA_HORARIA);
+        $hoy = $ahora->toDateString();
+        $pasoLaHora = $ahora->hour >= self::HORA_ENTREGA_AUTOMATICA;
+
+        return DB::transaction(function () use ($hoy, $pasoLaHora) {
+            $filas = DB::table('distribucion_parciales')
+                ->where('estado', 'EN_TRANSITO')->whereNotNull('fecha_entrega')
+                ->where(fn ($q) => $q->where('fecha_entrega', '<', $hoy)->orWhere(fn ($h) => $pasoLaHora ? $h->where('fecha_entrega', $hoy) : $h->whereRaw('false')))
+                ->orderBy('id')->lockForUpdate()->get();
+            if ($filas->isEmpty()) {
+                return 0;
+            }
+            foreach ($filas as $f) {
+                DB::table('distribucion_estados_historial')->insert([
+                    'proceso_id' => $f->proceso_id,
+                    'parcial_id' => $f->id,
+                    'estado_anterior' => 'EN_TRANSITO',
+                    'estado_nuevo' => 'ENTREGADO',
+                    'observacion' => 'Entrega automática: llegó la fecha de entrega programada.',
+                    'user_id' => null,
+                    'datos' => json_encode(['origen' => 'automatico', 'anterior' => ['fecha_entrega_real' => $f->fecha_entrega_real], 'nuevo' => ['fecha_entrega_real' => $f->fecha_entrega]]),
+                ]);
+            }
+            DB::table('distribucion_parciales')->whereIn('id', $filas->pluck('id'))
+                ->update(['estado' => 'ENTREGADO', 'fecha_entrega_real' => DB::raw('fecha_entrega'), 'estado_actualizado_at' => now()]);
+            foreach ($filas->groupBy('proceso_id') as $procesoId => $grupo) {
+                DB::table('auditoria')->insert([
+                    'user_id' => null,
+                    'evento' => 'distribucion.entrega_automatica',
+                    'entidad' => 'procesos',
+                    'entidad_id' => (int) $procesoId,
+                    'valores_nuevos' => json_encode(['estado' => 'ENTREGADO', 'cantidad' => $grupo->count()]),
+                ]);
+            }
+
+            return $filas->count();
+        });
+    }
+
+    /**
+     * El Administrador corrige la fecha real de entrega de entregas «Entregado» (p. ej. llego otro dia) y deja la observacion.
+     * El estado no cambia; el historial guarda la fecha anterior y la nueva.
+     *
+     * @param  array<int,int>  $parcialIds
+     */
+    public function corregirFechaReal(Proceso $proceso, User $usuario, array $parcialIds, string $fecha, ?string $observacion): int
+    {
+        if (! $this->puedeGestionar($proceso, $usuario)) {
+            throw new DomainException('Solo el Administrador de Contrato asignado puede corregir la fecha real de entrega.');
+        }
+        $fecha = trim($fecha);
+        $f = \DateTimeImmutable::createFromFormat('!Y-m-d', $fecha);
+        if (! $f || $f->format('Y-m-d') !== $fecha) {
+            throw new DomainException('Indique una fecha real de entrega válida.');
+        }
+        if ($fecha > now(self::ZONA_HORARIA)->toDateString()) {
+            throw new DomainException('La fecha real de entrega no puede ser futura.');
+        }
+        $observacion = trim((string) preg_replace('/\s+/u', ' ', (string) $observacion));
+        if (mb_strlen($observacion) < 5) {
+            throw new DomainException('Registre la observación de lo ocurrido (al menos 5 caracteres).');
+        }
+        $ids = array_values(array_unique(array_map('intval', $parcialIds)));
+        if ($ids === []) {
+            throw new DomainException('Seleccione al menos una entrega.');
+        }
+
+        return DB::transaction(function () use ($proceso, $usuario, $ids, $fecha, $observacion) {
+            $filas = DB::table('distribucion_parciales')->whereIn('id', $ids)->where('proceso_id', $proceso->id)->lockForUpdate()->get();
+            if ($filas->count() !== count($ids)) {
+                throw new DomainException('Hay entregas que no pertenecen a este proceso.');
+            }
+            $noEntregadas = $filas->where('estado', '!=', 'ENTREGADO')->count();
+            if ($noEntregadas > 0) {
+                throw new DomainException("Hay {$noEntregadas} entrega(s) que no están «Entregado»: la fecha real solo se corrige en entregas entregadas.");
+            }
+            $iguales = $filas->where('fecha_entrega_real', $fecha)->count();
+            if ($iguales > 0) {
+                throw new DomainException("Hay {$iguales} entrega(s) que ya tienen esa fecha real.");
+            }
+            foreach ($filas as $fila) {
+                DB::table('distribucion_estados_historial')->insert([
+                    'proceso_id' => $proceso->id,
+                    'parcial_id' => $fila->id,
+                    'estado_anterior' => 'ENTREGADO',
+                    'estado_nuevo' => 'ENTREGADO',
+                    'observacion' => $observacion,
+                    'user_id' => $usuario->id,
+                    'datos' => json_encode(['origen' => 'correccion_fecha_real', 'anterior' => ['fecha_entrega_real' => $fila->fecha_entrega_real], 'nuevo' => ['fecha_entrega_real' => $fecha]]),
+                ]);
+            }
+            DB::table('distribucion_parciales')->whereIn('id', $ids)->update(['fecha_entrega_real' => $fecha, 'estado_actualizado_at' => now()]);
+            DB::table('auditoria')->insert([
+                'user_id' => $usuario->id,
+                'evento' => 'distribucion.fecha_real_corregida',
+                'entidad' => 'procesos',
+                'entidad_id' => $proceso->id,
+                'valores_nuevos' => json_encode(['fecha_entrega_real' => $fecha, 'cantidad' => count($ids), 'observacion' => $observacion]),
+            ]);
+
+            return count($ids);
+        });
+    }
+
+    /** Estados que el Administrador puede aplicar a mano en forma masiva; los demas se calculan o vienen del Excel. */
+    public const ESTADOS_MASIVOS = ['LIBERADO', 'CON_NOVEDAD'];
+
+    /** «Liberado» esta oculto mientras config('entregas.liberacion_habilitada') sea falso (se activa con ENTREGAS_LIBERACION_HABILITADA). */
+    public static function liberacionHabilitada(): bool
+    {
+        return (bool) config('entregas.liberacion_habilitada', false);
+    }
+
+    /** Estados que se muestran y se eligen en pantalla. @return array<string,string> */
+    public static function estadosVisibles(): array
+    {
+        return self::liberacionHabilitada() ? self::ESTADOS : array_diff_key(self::ESTADOS, ['LIBERADO' => true]);
+    }
+
+    /** Estados que el Administrador puede aplicar a mano en forma masiva, segun lo que este habilitado. @return array<int,string> */
+    public static function estadosMasivosActivos(): array
+    {
+        return array_values(array_filter(self::ESTADOS_MASIVOS, fn ($e) => $e !== 'LIBERADO' || self::liberacionHabilitada()));
+    }
+
+    /**
+     * Avance de un item: establecimientos (distintos), cuantos tienen todas sus entregas entregadas o liberadas,
+     * y entregas (parciales) totales / entregadas (Entregado + Liberado).
+     *
+     * @return array{establecimientos:int, completos:int, entregas:int, entregadas:int}
+     */
+    public function avanceItem(int $itemId): array
+    {
+        $r = DB::table('distribucion_parciales as p')
+            ->join('distribucion_lineas as l', 'l.id', '=', 'p.linea_id')
+            ->join('distribuciones as d', 'd.id', '=', 'l.distribucion_id')
+            ->where('d.proceso_item_id', $itemId)
+            ->selectRaw("l.id as linea, count(*) as total, count(*) filter (where p.estado in ('ENTREGADO','LIBERADO')) as hechas")
+            ->groupBy('l.id')->get();
+
+        return [
+            'establecimientos' => $r->count(),
+            'completos' => $r->filter(fn ($x) => (int) $x->total === (int) $x->hechas)->count(),
+            'entregas' => (int) $r->sum('total'),
+            'entregadas' => (int) $r->sum('hechas'),
+        ];
+    }
+
+    /** Entregas por establecimiento del proceso: [establecimiento_id => ['total' => n, 'entregadas' => n]] (para agrupar la tabla). */
+    public function entregasPorEstablecimiento(int $procesoId): array
+    {
+        return DB::table('distribucion_parciales as p')
+            ->join('distribucion_lineas as l', 'l.id', '=', 'p.linea_id')
+            ->where('p.proceso_id', $procesoId)
+            ->selectRaw("l.establecimiento_id, count(*) as total, count(*) filter (where p.estado in ('ENTREGADO','LIBERADO')) as entregadas")
+            ->groupBy('l.establecimiento_id')->get()
+            ->mapWithKeys(fn ($x) => [(int) $x->establecimiento_id => ['total' => (int) $x->total, 'entregadas' => (int) $x->entregadas]])->all();
     }
 
     /** Estado calculado del item: «LIBERADO» si todas sus entregas estan liberadas; si no, null. */
@@ -208,6 +382,9 @@ class ServicioEstadosEntrega
         $plural = ['POR_RECIBIR' => 'Por recibir', 'EN_TRANSITO' => 'En tránsito', 'ENTREGADO' => 'Entregados', 'LIBERADO' => 'Liberados', 'CON_NOVEDAD' => 'Con novedad', 'RECHAZADO' => 'Rechazados'];
         $partes = [];
         foreach (['LIBERADO', 'EN_TRANSITO', 'ENTREGADO', 'POR_RECIBIR', 'CON_NOVEDAD', 'RECHAZADO'] as $e) {
+            if ($e === 'LIBERADO' && ! self::liberacionHabilitada()) {
+                continue;
+            }
             if (($conteo[$e] ?? 0) > 0) {
                 $partes[] = number_format($conteo[$e], 0, ',', '.').' '.$plural[$e];
             }

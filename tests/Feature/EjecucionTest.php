@@ -232,37 +232,103 @@ class EjecucionTest extends TestCase
         $pdf = $this->pdfTemporal('acta.pdf');
 
         $ver()->assertActionVisible('registrar_documento_ejecucion')
-            ->assertActionVisible('transicion_finalizar_acta_definitiva')
-            ->assertActionVisible('transicion_terminar_contrato')
+            ->assertActionVisible('transicion_cerrar_en_soce')
+            ->assertActionDoesNotExist('transicion_finalizar_acta_definitiva')
+            ->assertActionDoesNotExist('transicion_terminar_contrato')
+            ->assertActionDoesNotExist('registrar_fecha_entrega')
             ->callAction('registrar_documento_ejecucion', [])
-            ->assertHasActionErrors(['tipo_id' => 'required', 'archivos' => 'required']);
+            ->assertHasActionErrors(['archivos' => 'required']);
 
+        // carga libre: sin elegir tipo; queda como «Otros documentos de la gestión» con el nombre del archivo
         $ver()->callAction('registrar_documento_ejecucion', [
-            'tipo_id' => $this->tipoId('ACTA_ENTREGA_RECEPCION_PROVISIONAL'),
             'archivos' => [$pdf[0]], 'nombre_archivos' => [$pdf[0] => $pdf[1]],
         ])->assertHasNoActionErrors();
-        $this->assertCount(1, $this->documentosDe('ACTA_ENTREGA_RECEPCION_PROVISIONAL'));
-
-        $ver()->callAction('transicion_terminar_contrato', [])
-            ->assertHasActionErrors(['motivo' => 'required', 'documento' => 'required']);
-        $this->assertSame('ADMINISTRACION_CONTRATO', $this->proceso->fresh()->estadoProceso->codigo);
-
-        $acta = $this->pdfTemporal('definitiva.pdf');
-        $ver()->callAction('transicion_finalizar_acta_definitiva', ['acta' => [$acta[0]], 'nombre_acta' => [$acta[0] => $acta[1]]])
-            ->assertHasNoActionErrors();
-        $this->assertSame('FINALIZADO_ACTA_DEFINITIVA', $this->proceso->fresh()->estadoProceso->codigo);
+        $this->assertCount(1, $this->documentosDe('DOCUMENTO_GESTION_CONTRATO'));
+        $this->assertStringContainsString('acta', $this->documentosDe('DOCUMENTO_GESTION_CONTRATO')->first()->titulo);
     }
 
-    public function test_el_administrador_termina_el_contrato_desde_la_pantalla(): void
+    public function test_el_administrador_carga_documentos_libremente_sin_tipo(): void
     {
+        $n = $this->ejecucion->registrar($this->proceso, $this->administrador, null, null, [$this->pdfTemporal('informe_mayo.pdf'), $this->pdfTemporal('oficio_12.pdf')]);
+        $this->assertSame(2, $n);
+        $docs = $this->documentosDe('DOCUMENTO_GESTION_CONTRATO');
+        $this->assertCount(2, $docs);
+        $this->assertStringContainsString('informe_mayo', $docs->pluck('titulo')->implode('|'));
+        $this->assertStringContainsString('oficio_12', $docs->pluck('titulo')->implode('|'));
+        $this->ejecucion->registrar($this->proceso, $this->administrador, null, 'Cartas', [$this->pdfTemporal('a.pdf')]);
+        $this->assertCount(3, $this->documentosDe('DOCUMENTO_GESTION_CONTRATO'));
+    }
+
+    // ---- cierre en SOCE: Administrador de Contrato -> Pendiente cierre en SOCE -> analista -> Cerrado en SOCE ----
+
+    private function estadoDelProceso(): string
+    {
+        return $this->proceso->fresh()->estadoProceso->codigo;
+    }
+
+    private function cerrarGestion(?string $comentario = null): void
+    {
+        app(ServicioProceso::class)->aplicarTransicion(
+            $this->proceso->fresh(), app(ServicioProceso::class)->transicionesDisponibles($this->proceso->fresh(), $this->administrador)->firstWhere('codigo', 'cerrar_en_soce'),
+            $this->administrador, $comentario,
+        );
+    }
+
+    public function test_no_se_puede_cerrar_en_soce_sin_un_documento_de_la_gestion(): void
+    {
+        $this->assertContains('cerrar_en_soce', $this->botones($this->administrador));
+        try {
+            $this->cerrarGestion();
+            $this->fail('Debia rechazar');
+        } catch (\Throwable $e) {
+            $this->assertStringContainsString('al menos un documento de la gestion', $e->getMessage());
+        }
+        $this->assertSame('ADMINISTRACION_CONTRATO', $this->estadoDelProceso());
+    }
+
+    public function test_el_administrador_cierra_su_gestion_y_se_bloquean_sus_botones(): void
+    {
+        $this->ejecucion->registrar($this->proceso, $this->administrador, null, null, [$this->pdfTemporal('informe.pdf')]);
+        $this->cerrarGestion('Gestión concluida');
+
+        $this->assertSame('PENDIENTE_CIERRE_SOCE', $this->estadoDelProceso());
+        $this->assertSame('EJECUCION_CONTRACTUAL', $this->proceso->fresh()->estadoMacro->codigo);
+        $this->assertFalse($this->ejecucion->puedeRegistrar($this->proceso->fresh(), $this->administrador));
+        $this->assertSame([], $this->botones($this->administrador));
+
         $this->actingAs($this->administrador);
-        $doc = $this->pdfTemporal('terminacion.pdf');
-
         Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
-            ->callAction('transicion_terminar_contrato', ['motivo' => 'Mutuo acuerdo', 'documento' => [$doc[0]], 'nombre_documento' => [$doc[0] => $doc[1]]])
-            ->assertHasNoActionErrors();
+            ->assertActionDoesNotExist('registrar_documento_ejecucion')
+            ->assertActionDoesNotExist('transicion_cerrar_en_soce')
+            ->assertActionDoesNotExist('registrar_entregas');
+        $this->expectException(DomainException::class);
+        $this->ejecucion->registrar($this->proceso->fresh(), $this->administrador, null, null, [$this->pdfTemporal('otro.pdf')]);
+    }
 
-        $this->assertSame('TERMINADO', $this->proceso->fresh()->estadoProceso->codigo);
+    public function test_el_analista_asignado_hace_el_cierre_con_observacion_y_finaliza_el_proceso(): void
+    {
+        $this->ejecucion->registrar($this->proceso, $this->administrador, null, null, [$this->pdfTemporal('informe.pdf')]);
+        $this->cerrarGestion();
+        $this->asignar($this->proceso->fresh(), $this->analista, 'COMPRAS_ANALISTA', $this->jefeAdmin);
+
+        $this->assertContains('cierre_soce', $this->botones($this->analista));
+        $this->assertNotContains('cierre_soce', $this->botones($this->administrador));
+        $this->assertNotContains('cierre_soce', $this->botones(User::factory()->conRoles('COMPRAS_ANALISTA')->create()), 'un analista no asignado no cierra');
+
+        $this->actingAs($this->analista);
+        $ver = fn () => Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()]);
+        $ver()->assertActionVisible('transicion_cierre_soce')
+            ->mountAction('transicion_cierre_soce')
+            ->assertSchemaStateSet(['comentario' => 'Cerrado en el sistema informático SOCE.']);
+        $ver()->callAction('transicion_cierre_soce', ['comentario' => ''])->assertHasActionErrors(['comentario' => 'required']);
+        $this->assertSame('PENDIENTE_CIERRE_SOCE', $this->estadoDelProceso());
+
+        $ver()->callAction('transicion_cierre_soce', ['comentario' => 'Cerrado en el sistema informático SOCE. Oficio 45.'])->assertHasNoActionErrors();
+        $this->assertSame('CERRADO_SOCE', $this->estadoDelProceso());
+        $this->assertSame('FINALIZADO', $this->proceso->fresh()->estadoMacro->codigo);
+        $this->assertSame('Cerrado en el sistema informático SOCE. Oficio 45.',
+            DB::table('historial_estados_proceso')->where('proceso_id', $this->proceso->id)->orderByDesc('id')->value('comentario'));
+        $this->assertSame([], $this->botones($this->analista));
     }
 
     public function test_quien_no_es_el_administrador_asignado_no_ve_los_botones(): void

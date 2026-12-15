@@ -25,6 +25,8 @@ use App\Policies\ProveedorPolicy;
 use App\Policies\TipoDocumentoPolicy;
 use App\Policies\UserPolicy;
 use Filament\Support\Facades\FilamentTimezone;
+use Filament\Tables\Enums\PaginationMode;
+use Filament\Tables\Table;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
@@ -37,6 +39,9 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // Todas las tablas con paginacion completa: «Se muestran X de N», selector «por página» y numeros de pagina.
+        Table::configureUsing(fn (Table $table) => $table->paginationMode(PaginationMode::Default)->paginated([10, 25, 50, 100]));
+
         // La BD guarda en UTC (timestamptz); el panel muestra la hora de Ecuador.
         FilamentTimezone::set(config('app.zona_usuario'));
 

@@ -158,18 +158,8 @@ class ViewProceso extends ViewRecord
 
             // Ejecucion contractual: el administrador finaliza con el acta definitiva o termina el contrato (formularios propios)
             // (solo despues de registrar las entregas del contrato)
-            if ($transicion->codigo === ServicioEjecucion::TRANSICION_ACTA_DEFINITIVA) {
-                if (app(ServicioEjecucion::class)->puedeFinalizar($proceso, $usuario)) {
-                    $finalizaciones[] = $this->accionFinalizarConActaDefinitiva($proceso, $usuario);
-                }
-
-                continue;
-            }
-            if ($transicion->codigo === ServicioEjecucion::TRANSICION_TERMINAR) {
-                if (app(ServicioEjecucion::class)->puedeTerminar($proceso, $usuario)) {
-                    $finalizaciones[] = $this->accionTerminarContrato($proceso, $usuario);
-                }
-
+            // «Finalizar con Acta Definitiva» y «Terminar contrato» ya no tienen boton: toda ejecucion se cierra en SOCE
+            if (in_array($transicion->codigo, [ServicioEjecucion::TRANSICION_ACTA_DEFINITIVA, ServicioEjecucion::TRANSICION_TERMINAR], true)) {
                 continue;
             }
 
@@ -202,6 +192,15 @@ class ViewProceso extends ViewRecord
                         'Estado actualizado: '.$transicion->estadoDestino->nombre);
                 });
 
+            if ($transicion->codigo === ServicioEjecucion::TRANSICION_CERRAR_EN_SOCE) {
+                $accion->color('success')->icon('heroicon-o-lock-closed')
+                    ->modalDescription('Al cerrar su gestión en el sistema SOCE ya no podrá registrar más documentos ni modificar la ejecución. El proceso pasa a «Pendiente cierre en SOCE» y el analista de Compras asignado realizará el cierre.');
+            }
+            if ($transicion->codigo === ServicioEjecucion::TRANSICION_CIERRE_SOCE) {
+                $accion->color('success')->icon('heroicon-o-check-badge')
+                    ->modalDescription('Confirme el cierre del proceso en el sistema SOCE. Con esto finaliza todo el proceso de contratación.');
+            }
+
             if (in_array($transicion->codigo, ['devolver_legalizacion', 'devolver_publicacion'], true)) {
                 $devoluciones[] = $accion;
             } else {
@@ -214,9 +213,7 @@ class ViewProceso extends ViewRecord
         if ($entregas->puedeRegistrarPlan($proceso, $usuario)) {
             $acciones[] = $this->accionRegistrarEntregas($proceso, $usuario, $entregas->tienePlan($proceso));
         }
-        if ($entregas->puedeRegistrarFechaReal($proceso, $usuario)) {
-            $acciones[] = $this->accionFechaRealEntrega($proceso, $usuario);
-        }
+        // «Registrar entrega realizada» ya no existe: las entregas se actualizan con los Excel y la fecha de entrega
         if (app(ServicioDatosOrden::class)->puedeEditar($proceso, $usuario)) {
             $acciones[] = $this->accionDatosOrden($proceso, $usuario);
             $acciones[] = $this->accionSeguimientoContrato($proceso, $usuario);
@@ -919,33 +916,6 @@ class ViewProceso extends ViewRecord
             });
     }
 
-    /** Administrador de Contrato: registra la fecha real en que se cumplio una entrega. */
-    private function accionFechaRealEntrega(Proceso $proceso, User $usuario): Action
-    {
-        $servicio = app(ServicioEntregas::class);
-
-        return Action::make('registrar_fecha_entrega')
-            ->label('Registrar entrega realizada')
-            ->icon('heroicon-o-check-circle')
-            ->color('gray')
-            ->modalHeading('Registrar la fecha real de una entrega')
-            ->modalDescription('Elija la entrega y la fecha en que se cumplió. No puede ser posterior a hoy.')
-            ->modalSubmitActionLabel('Registrar')
-            ->schema([
-                Select::make('entrega_id')
-                    ->label('Entrega')
-                    ->options(fn () => $servicio->opcionesEntregas($proceso))
-                    ->required(),
-                DatePicker::make('fecha_entrega')
-                    ->label('Fecha real de entrega')
-                    ->native()
-                    ->required(),
-            ])
-            ->action(function (array $data) use ($servicio, $proceso, $usuario) {
-                $this->ejecutar(fn () => $servicio->registrarFechaReal($proceso, $usuario, (int) ($data['entrega_id'] ?? 0), isset($data['fecha_entrega']) ? (string) $data['fecha_entrega'] : null), 'Fecha de entrega registrada');
-            });
-    }
-
     /** Administrador de Contrato: registra PDF legalizados de su gestion (acta provisional, entrega, solicitud de pago u otro). */
     private function accionRegistrarDocumentoEjecucion(Proceso $proceso, User $usuario): Action
     {
@@ -955,13 +925,9 @@ class ViewProceso extends ViewRecord
             ->label('Registrar documento de la gestión')
             ->icon('heroicon-o-document-plus')
             ->modalHeading('Registrar documento de la gestión del contrato')
-            ->modalDescription('Cargue documentos PDF legalizados. Las actas provisionales pueden ser una o varias; el acta definitiva o la terminación se registran con «Finalizar» o «Terminar contrato».')
+            ->modalDescription('Cargue libremente los documentos PDF de la gestión del contrato (uno o varios), sin elegir tipo; cada uno queda con el nombre de su archivo.  Al terminar, use «Cerrar en el sistema SOCE».')
             ->modalSubmitActionLabel('Registrar')
             ->schema([
-                Select::make('tipo_id')
-                    ->label('Tipo de documento')
-                    ->options(fn () => $servicio->tiposRegistrables())
-                    ->required(),
                 TextInput::make('titulo')
                     ->label('Título (opcional)')
                     ->maxLength(200),
@@ -978,64 +944,8 @@ class ViewProceso extends ViewRecord
             ->action(function (array $data) use ($servicio, $proceso, $usuario) {
                 $archivos = $this->archivosConNombre((array) ($data['archivos'] ?? []), (array) ($data['nombre_archivos'] ?? []));
                 $this->ejecutar(function () use ($servicio, $proceso, $usuario, $data, $archivos) {
-                    $servicio->registrar($proceso, $usuario, (int) ($data['tipo_id'] ?? 0), $data['titulo'] ?? null, $archivos);
+                    $servicio->registrar($proceso, $usuario, null, $data['titulo'] ?? null, $archivos);
                 }, 'Documentos registrados');
-            });
-    }
-
-    /** Administrador de Contrato: finaliza el contrato con el Acta Entrega Recepcion Definitiva. */
-    private function accionFinalizarConActaDefinitiva(Proceso $proceso, User $usuario): Action
-    {
-        return Action::make('transicion_finalizar_acta_definitiva')
-            ->label('Finalizar con Acta Definitiva')
-            ->color('success')
-            ->icon('heroicon-o-check-badge')
-            ->modalHeading('Finalizar con el Acta Entrega Recepción Definitiva')
-            ->modalDescription('Cargue el acta definitiva legalizada (PDF). El proceso quedará «Finalizado por Acta Entrega Recepción Definitiva» y ya no se podrá modificar.')
-            ->modalSubmitActionLabel('Finalizar')
-            ->schema([
-                FileUpload::make('acta')
-                    ->label('Acta Entrega Recepción Definitiva legalizada (PDF)')
-                    ->disk(ServicioDocumento::DISCO)
-                    ->directory('temporal')
-                    ->visibility('private')
-                    ->acceptedFileTypes(['application/pdf'])
-                    ->storeFileNamesIn('nombre_acta')
-                    ->required(),
-            ])
-            ->action(function (array $data) use ($proceso, $usuario) {
-                $archivo = $this->archivosConNombre((array) ($data['acta'] ?? []), (array) ($data['nombre_acta'] ?? []))[0] ?? ['', ''];
-                $this->ejecutar(fn () => app(ServicioEjecucion::class)->finalizarConActaDefinitiva($proceso, $usuario, $archivo), 'Contrato finalizado por Acta Entrega Recepción Definitiva');
-            });
-    }
-
-    /** Administrador de Contrato: termina el contrato con el motivo (texto libre) y el documento de terminacion. */
-    private function accionTerminarContrato(Proceso $proceso, User $usuario): Action
-    {
-        return Action::make('transicion_terminar_contrato')
-            ->label('Terminar contrato')
-            ->color('danger')
-            ->icon('heroicon-o-x-circle')
-            ->modalHeading('Terminar el contrato')
-            ->modalDescription('Indique el motivo y cargue el documento de terminación legalizado (PDF). El proceso quedará «Contrato terminado» y ya no se podrá modificar.')
-            ->modalSubmitActionLabel('Terminar contrato')
-            ->schema([
-                Textarea::make('motivo')
-                    ->label('Motivo de la terminación')
-                    ->required()
-                    ->maxLength(2000),
-                FileUpload::make('documento')
-                    ->label('Documento de terminación legalizado (PDF)')
-                    ->disk(ServicioDocumento::DISCO)
-                    ->directory('temporal')
-                    ->visibility('private')
-                    ->acceptedFileTypes(['application/pdf'])
-                    ->storeFileNamesIn('nombre_documento')
-                    ->required(),
-            ])
-            ->action(function (array $data) use ($proceso, $usuario) {
-                $archivo = $this->archivosConNombre((array) ($data['documento'] ?? []), (array) ($data['nombre_documento'] ?? []))[0] ?? ['', ''];
-                $this->ejecutar(fn () => app(ServicioEjecucion::class)->terminar($proceso, $usuario, (string) ($data['motivo'] ?? ''), $archivo), 'Contrato terminado');
             });
     }
 
@@ -1411,6 +1321,13 @@ class ViewProceso extends ViewRecord
                 ->label($transicion->requiere_comentario ? 'Comentario (obligatorio)' : 'Comentario (opcional)')
                 ->required($transicion->requiere_comentario),
         ];
+
+        if ($transicion->codigo === ServicioEjecucion::TRANSICION_CIERRE_SOCE) {
+            $campos[0]->label('Observación')->default('Cerrado en el sistema informático SOCE.')->minLength(5)->maxLength(500);
+        }
+        if ($transicion->codigo === ServicioEjecucion::TRANSICION_CERRAR_EN_SOCE) {
+            $campos[0]->label('Observación (opcional)');
+        }
 
         if ($transicion->codigo === 'solicitar_correcciones') {
             $servicioDoc = app(ServicioDocumento::class);

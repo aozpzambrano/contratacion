@@ -138,9 +138,10 @@ class EntregasTest extends TestCase
         $this->actingAs($this->administrador);
         Livewire::test(ViewProceso::class, ['record' => $this->proceso->getRouteKey()])
             ->assertActionVisible('registrar_documento_ejecucion')
-            ->assertActionVisible('transicion_finalizar_acta_definitiva')
-            ->assertActionVisible('transicion_terminar_contrato')
-            ->assertActionVisible('registrar_fecha_entrega')
+            ->assertActionVisible('transicion_cerrar_en_soce')
+            ->assertActionDoesNotExist('transicion_finalizar_acta_definitiva')
+            ->assertActionDoesNotExist('transicion_terminar_contrato')
+            ->assertActionDoesNotExist('registrar_fecha_entrega')
             ->assertActionVisible('registrar_entregas'); // «Modificar entregas», mientras no haya documentos de entrega
     }
 
@@ -315,11 +316,8 @@ class EntregasTest extends TestCase
             ->assertSee('12/12/2026')
             ->assertActionVisible('registrar_documento_ejecucion');
 
-        $entrega = $this->entregas->plan($this->proceso)[1];
-        $ver()->callAction('registrar_fecha_entrega', ['entrega_id' => $entrega->id, 'fecha_entrega' => now(config('app.zona_usuario'))->toDateString()])
-            ->assertHasNoActionErrors()
-            ->assertNotified('Fecha de entrega registrada');
-        $this->assertNotNull($this->entregas->plan($this->proceso)[1]->fecha_entrega);
+        // «Registrar entrega realizada» ya no existe: las entregas se actualizan con los Excel y la fecha de entrega
+        $ver()->assertActionDoesNotExist('registrar_fecha_entrega');
     }
 
     public function test_la_base_de_datos_exige_los_cien_por_ciento_y_el_plan_para_finalizar(): void

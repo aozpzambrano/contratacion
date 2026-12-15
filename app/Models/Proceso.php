@@ -42,7 +42,7 @@ class Proceso extends Model
     /** Roles que ven todos los procesos que estan en la fase Contractual (suscripcion, designacion, administracion y cierre). */
     public const ROLES_FASE_CONTRACTUAL = ['CONTRACTUAL', 'JEFE_ADMIN_CONTRATO'];
 
-    public const ESTADOS_FASE_CONTRACTUAL = ['GENERACION_ORDEN_COMPRA', 'ASIGNACION_ADMINISTRADOR', 'ADMINISTRACION_CONTRATO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'];
+    public const ESTADOS_FASE_CONTRACTUAL = ['GENERACION_ORDEN_COMPRA', 'ASIGNACION_ADMINISTRADOR', 'ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE', 'CERRADO_SOCE', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'];
 
     /** Estados en los que se pueden corregir los datos del proceso (supuesto de la Entrega D1). */
     public const ESTADOS_EDITABLES = ['INICIO', 'EN_CORRECCION'];

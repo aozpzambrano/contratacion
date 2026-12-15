@@ -31,6 +31,21 @@ services:
       db:
         condition: service_healthy
 
+  # Planificador de Laravel: ejecuta las tareas programadas (entrega automatica a las 12:00 hora de Ecuador)
+  scheduler:
+    build: .
+    container_name: contratacion_scheduler
+    restart: unless-stopped
+    command: php artisan schedule:work
+    volumes:
+      - .:/var/www/html
+      - docs_data:/var/www/html/storage/app/private
+    depends_on:
+      db:
+        condition: service_healthy
+      app:
+        condition: service_started
+
 volumes:
   pgdata:
   docs_data:

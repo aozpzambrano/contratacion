@@ -12,6 +12,7 @@ use App\Services\ServicioDistribucion;
 use App\Services\ServicioDocumento;
 use App\Services\ServicioEjecucion;
 use App\Services\ServicioEntregas;
+use App\Services\ServicioCargaEntregas;
 use App\Services\ServicioEstadosEntrega;
 use DomainException;
 use Illuminate\Database\QueryException;
@@ -47,6 +48,7 @@ class EstadosEntregaTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['entregas.liberacion_habilitada' => true]); // las pruebas de «Liberado»; la prueba de ocultamiento lo desactiva
         Storage::fake(ServicioDocumento::DISCO);
         $this->estados = app(ServicioEstadosEntrega::class);
         $this->unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
@@ -353,17 +355,89 @@ class EstadosEntregaTest extends TestCase
 
     public function test_pantalla_estados_de_entrega_y_accion_masiva(): void
     {
+        $ids = $this->parciales();
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, array_slice($ids, 0, 3), 'ENTREGADO', null);
         $this->actingAs($this->administrador);
         $registros = $this->proceso->parcialesEntrega()->get();
         Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
             ->assertSee('CUM-X')
             ->assertSee('Por recibir')
-            ->callTableBulkAction('cambiar_estado', $registros->take(2), ['estado' => 'ENTREGADO', 'observacion' => null]);
-        $this->assertSame(2, DB::table('distribucion_parciales')->where('estado', 'ENTREGADO')->count());
+            ->callTableBulkAction('cambiar_estado', $registros->whereIn('id', array_slice($ids, 0, 2)), ['estado' => 'LIBERADO', 'observacion' => null]);
+        $this->assertSame(2, DB::table('distribucion_parciales')->where('estado', 'LIBERADO')->count());
 
+        // solo se libera lo ya entregado: la cuarta sigue «Por recibir»
         Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
-            ->callTableBulkAction('cambiar_estado', $registros->slice(2), ['estado' => 'RECHAZADO', 'observacion' => '']);
-        $this->assertSame(0, DB::table('distribucion_parciales')->where('estado', 'RECHAZADO')->count());
+            ->callTableBulkAction('cambiar_estado', $registros->whereIn('id', [$ids[2], $ids[3]]), ['estado' => 'LIBERADO', 'observacion' => '']);
+        $this->assertSame(2, DB::table('distribucion_parciales')->where('estado', 'LIBERADO')->count());
+
+        // «Con novedad» exige observacion
+        Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->callTableBulkAction('cambiar_estado', $registros->whereIn('id', [$ids[3]]), ['estado' => 'CON_NOVEDAD', 'observacion' => '']);
+        $this->assertSame(0, DB::table('distribucion_parciales')->where('estado', 'CON_NOVEDAD')->count());
+    }
+
+    public function test_liberado_queda_oculto_mientras_no_se_habilite(): void
+    {
+        config(['entregas.liberacion_habilitada' => false]);
+        $this->assertSame(['CON_NOVEDAD'], ServicioEstadosEntrega::estadosMasivosActivos());
+        $this->assertArrayNotHasKey('LIBERADO', ServicioEstadosEntrega::estadosVisibles());
+
+        $opciones = [];
+        foreach (['orden', 'liberacion'] as $etapa) {
+            try {
+                app(ServicioCargaEntregas::class)->etapa($etapa);
+                $opciones[] = $etapa;
+            } catch (DomainException) {
+            }
+        }
+        $this->assertSame(['orden'], $opciones);
+
+        $ids = $this->parciales();
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, $ids, 'ENTREGADO', null);
+        $this->actingAs($this->administrador);
+        Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->assertDontSee('Liberado');
+        $this->assertStringNotContainsString('Liberados', $this->estados->textoResumen((int) $this->proceso->id));
+    }
+
+    public function test_las_acciones_masivas_solo_permiten_liberado_y_con_novedad(): void
+    {
+        $this->assertSame(['LIBERADO', 'CON_NOVEDAD'], ServicioEstadosEntrega::ESTADOS_MASIVOS);
+    }
+
+    public function test_avance_del_item_por_establecimiento_y_por_entrega(): void
+    {
+        $ids = $this->parciales();
+        $a = $this->estados->avanceItem((int) $this->item->id);
+        $this->assertSame(['establecimientos' => 2, 'completos' => 0, 'entregas' => 4, 'entregadas' => 0], $a);
+
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0], $ids[1]], 'ENTREGADO', null);
+        $a = $this->estados->avanceItem((int) $this->item->id);
+        $this->assertSame(1, $a['completos']);
+        $this->assertSame(2, $a['entregadas']);
+
+        $porEst = $this->estados->entregasPorEstablecimiento((int) $this->proceso->id);
+        $this->assertCount(2, $porEst);
+        $this->assertSame(4, array_sum(array_column($porEst, 'total')));
+        $this->assertSame(2, array_sum(array_column($porEst, 'entregadas')));
+    }
+
+    public function test_los_filtros_de_establecimiento_y_provincia_y_la_agrupacion(): void
+    {
+        $this->actingAs($this->administrador);
+        $est = DB::table('distribucion_lineas')->orderBy('id')->value('establecimiento_id');
+        $prov = DB::table('establecimientos')->where('id', $est)->value('provincia');
+        $prueba = Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class]);
+        $prueba->assertCanSeeTableRecords($this->proceso->parcialesEntrega()->get())
+            ->assertSee('entrega(s) (parciales)');
+        $dePrimero = $this->proceso->parcialesEntrega()->whereHas('linea', fn ($l) => $l->where('establecimiento_id', $est))->get();
+        $otros = $this->proceso->parcialesEntrega()->whereDoesntHave('linea', fn ($l) => $l->where('establecimiento_id', $est))->get();
+        $prueba->filterTable('establecimiento', $est)
+            ->assertCanSeeTableRecords($dePrimero)
+            ->assertCanNotSeeTableRecords($otros);
+        Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->filterTable('provincia', $prov)
+            ->assertCanSeeTableRecords($dePrimero);
     }
 
     public function test_quien_no_es_el_administrador_no_ve_la_accion_masiva(): void
@@ -380,12 +454,12 @@ class EstadosEntregaTest extends TestCase
         $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0]], 'ENTREGADO', null);
         $this->actingAs($this->administrador);
         Livewire::test(DistribucionRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
-            ->assertSee('1 de 4 entregadas')
+            ->assertSee('0 de 2 establecimientos completos · 1 de 4 entregas (parciales) entregadas')
             ->assertDontSee('Liberado');
 
         $this->estados->cambiarEstado($this->proceso, $this->administrador, array_slice($ids, 0, 4), 'LIBERADO', null);
         Livewire::test(DistribucionRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
-            ->assertSee('4 de 4 entregadas, 4 liberadas')
+            ->assertSee('2 de 2 establecimientos completos · 4 de 4 entregas (parciales) entregadas, 4 liberadas')
             ->assertSee('Liberado');
     }
 

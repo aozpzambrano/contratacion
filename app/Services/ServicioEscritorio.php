@@ -58,8 +58,8 @@ class ServicioEscritorio
         'Comisión' => ['EN_DESIGNACION_COMISION', 'EN_COMISION'],
         'Certificaciones' => ['PARA_CERTIFICACIONES', 'APROBADO'],
         'Orden de compra' => ['GENERACION_EXPEDIENTE', 'GENERACION_ORDEN_COMPRA'],
-        'Ejecución' => ['ASIGNACION_ADMINISTRADOR', 'ADMINISTRACION_CONTRATO'],
-        'Finalizados' => ['FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'CIERRE'],
+        'Ejecución' => ['ASIGNACION_ADMINISTRADOR', 'ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE'],
+        'Finalizados' => ['FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'CERRADO_SOCE', 'CIERRE'],
     ];
 
     /** Roles que ven el embudo: los que ven todos los procesos. */
@@ -251,8 +251,8 @@ class ServicioEscritorio
         'generacion_expediente' => ['Generación del expediente', ['GENERACION_EXPEDIENTE']],
         'por_suscribir' => ['Por suscribir y legalizar', ['GENERACION_ORDEN_COMPRA']],
         'por_designar' => ['Por designar administrador', ['ASIGNACION_ADMINISTRADOR']],
-        'en_administracion' => ['En administración de contrato', ['ADMINISTRACION_CONTRATO']],
-        'finalizados' => ['Finalizados', ['FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO']],
+        'en_administracion' => ['En administración de contrato', ['ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE']],
+        'finalizados' => ['Finalizados', ['FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'CERRADO_SOCE']],
         'aprobados' => ['Aprobados (check list)', ['APROBADO']],
         'en_revision_compras' => ['En revisión en Compras', ['EN_REVISION']],
         'por_publicar' => ['Para publicación', ['LEGALIZADO', 'PARA_PUBLICAR']],

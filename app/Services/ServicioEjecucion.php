@@ -31,6 +31,11 @@ class ServicioEjecucion
 
     public const TRANSICION_TERMINAR = 'terminar_contrato';
 
+    /** Cierre de la ejecucion: el Administrador cierra su gestion y el analista de Compras confirma el cierre en SOCE. */
+    public const TRANSICION_CERRAR_EN_SOCE = 'cerrar_en_soce';
+
+    public const TRANSICION_CIERRE_SOCE = 'cierre_soce';
+
     public const TIPO_ACTA_DEFINITIVA = 'ACTA_ENTREGA_RECEPCION_DEFINITIVA';
 
     public const TIPO_TERMINACION = 'TERMINACION_CONTRATO';
@@ -85,7 +90,7 @@ class ServicioEjecucion
      * @param  array<int, array{0: string, 1: string}>  $archivos  [ruta temporal, nombre original]
      * @return int cantidad de documentos registrados
      */
-    public function registrar(Proceso $proceso, User $usuario, int $tipoId, ?string $titulo, array $archivos): int
+    public function registrar(Proceso $proceso, User $usuario, ?int $tipoId, ?string $titulo, array $archivos): int
     {
         $archivos = array_values(array_filter($archivos, fn ($a) => ! empty($a[0])));
         $temporales = array_column($archivos, 0);
@@ -97,7 +102,10 @@ class ServicioEjecucion
             if (! $this->entregas->tienePlan($proceso)) {
                 throw new DomainException('Registre primero las entregas del contrato (porcentajes y fechas máximas).');
             }
-            $tipo = TipoDocumento::query()->where('activo', true)->whereIn('codigo', self::TIPOS_GESTION)->find($tipoId)
+            // sin tipo: carga libre; el documento queda como «Otros documentos de la gestión del contrato» con el nombre del archivo como titulo
+            $libre = $tipoId === null;
+            $tipo = TipoDocumento::query()->where('activo', true)->whereIn('codigo', self::TIPOS_GESTION)
+                ->when($libre, fn ($q) => $q->where('codigo', 'DOCUMENTO_GESTION_CONTRATO'), fn ($q) => $q->where('id', $tipoId))->first()
                 ?? throw new DomainException('Seleccione el tipo de documento.');
             if ($archivos === []) {
                 throw new DomainException("Cargue al menos un PDF de «{$tipo->nombre}».");
@@ -107,9 +115,13 @@ class ServicioEjecucion
             }
             $titulo = filled($titulo) ? trim($titulo) : null;
 
-            DB::transaction(function () use ($proceso, $usuario, $tipo, $titulo, $archivos) {
+            DB::transaction(function () use ($proceso, $usuario, $tipo, $titulo, $archivos, $libre) {
                 foreach ($archivos as $i => $archivo) {
-                    $this->registrarDocumento($proceso, $usuario, $tipo, $titulo !== null && count($archivos) > 1 ? $titulo.' ('.($i + 1).')' : $titulo, $archivo);
+                    $tituloDoc = $titulo !== null && count($archivos) > 1 ? $titulo.' ('.($i + 1).')' : $titulo;
+                    if ($tituloDoc === null && $libre) {
+                        $tituloDoc = mb_substr((string) pathinfo((string) ($archivo[1] ?? ''), PATHINFO_FILENAME), 0, 200) ?: null;
+                    }
+                    $this->registrarDocumento($proceso, $usuario, $tipo, $tituloDoc, $archivo);
                 }
 
                 DB::table('auditoria')->insert([
