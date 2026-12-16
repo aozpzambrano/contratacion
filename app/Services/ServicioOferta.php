@@ -234,6 +234,36 @@ class ServicioOferta
         }
     }
 
+    /**
+     * Agrega archivos a una oferta ya registrada (Administrador de datos). Cada archivo es [ruta temporal, nombre original].
+     * Si algo falla, quien llama debe invocar descartarArchivosNuevos() para no dejar archivos huerfanos.
+     */
+    public function agregarArchivos(Proceso $proceso, int $ofertaId, User $usuario, array $archivos): int
+    {
+        $archivos = array_values(array_filter($archivos, fn ($a) => ! empty($a[0])));
+        if ($archivos === []) {
+            return 0;
+        }
+        $existentes = DB::table('oferta_archivos')->where('oferta_id', $ofertaId)->count();
+        if ($existentes + count($archivos) > self::MAX_ARCHIVOS_POR_OFERTA) {
+            throw new DomainException('Máximo '.self::MAX_ARCHIVOS_POR_OFERTA.' archivos por oferta (si son más, súbalos en un ZIP).');
+        }
+
+        foreach ($this->validarArchivos(1, $archivos) as [$rutaTemporal, $nombre, $extension]) {
+            $archivo = $this->almacenar($proceso, $ofertaId, $rutaTemporal, $nombre, $extension, $usuario);
+            DB::table('oferta_archivos')->insert(['proceso_id' => $proceso->id, 'oferta_id' => $ofertaId, 'archivo_id' => $archivo->id]);
+        }
+
+        return count($archivos);
+    }
+
+    /** Borra del disco los archivos definitivos de una operacion que se revirtio. */
+    public function descartarArchivosNuevos(): void
+    {
+        Storage::disk(ServicioDocumento::DISCO)->delete($this->rutasNuevas);
+        $this->rutasNuevas = [];
+    }
+
     /** La entrega debe ser mayor o igual a la fecha de publicacion y menor o igual a la fecha limite de la publicacion. */
     private function validarRangoEntrega(int $n, Carbon $entrega, ?object $publicacion): void
     {

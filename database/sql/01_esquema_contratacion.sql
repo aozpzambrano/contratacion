@@ -1810,7 +1810,8 @@ INSERT INTO roles (codigo, nombre, descripcion, es_sistema) VALUES
  ('JEFE_ADMIN_CONTRATO','Jefe de Administradores de Contrato', 'Designa al Administrador de Contrato de cada proceso', false),
  ('ADMIN_CONTRATO',    'Administrador de Contrato', 'Registra entregas y documentos de cierre', false),
  ('CONSULTA',          'Consulta',                  'Solo lectura y reportes', false),
- ('ABOGADO',           'Abogado',                   'Se asigna a cada orden de compra o contrato (listado de abogados)', false);
+ ('ABOGADO',           'Abogado',                   'Se asigna a cada orden de compra o contrato (listado de abogados)', false),
+ ('CARGA_DATOS',       'Administrador de datos',    'Ve y edita todos los procesos en cualquier estado y carga su documentacion (carga inicial y correcciones)', false);
 
 INSERT INTO fases (codigo, nombre, orden) VALUES
  ('PREPARATORIA','Fase Preparatoria',1),
@@ -1896,6 +1897,7 @@ INSERT INTO permisos (codigo, nombre, modulo, requiere_asignacion) VALUES
  ('devoluciones.registrar','Registrar devoluciones','devoluciones',false),
  ('ordenes_compra.ver','Ver ordenes de compra','ordenes_compra',false),
  ('ordenes_compra.registrar','Registrar ordenes de compra','ordenes_compra',false),
+ ('ordenes_compra.editar','Corregir ordenes de compra fuera del flujo (Administrador de datos)','ordenes_compra',false),
  ('entregas.ver','Ver entregas','entregas',false),
  ('entregas.registrar','Registrar entregas','entregas',true),
  ('contratos.ver','Ver la fase contractual','contratos',false),
@@ -1952,7 +1954,16 @@ SELECT DISTINCT r.id, p.id
     ('ADMIN_CONTRATO','documentos.descargar'),('ADMIN_CONTRATO','ordenes_compra.ver'),
     ('ADMIN_CONTRATO','entregas.ver'),('ADMIN_CONTRATO','entregas.registrar'),
     ('ADMIN_CONTRATO','expedientes.descargar'),('ADMIN_CONTRATO','reportes.ver'),
-    ('CONSULTA','%.ver'),('CONSULTA','reportes.%')
+    ('CONSULTA','%.ver'),('CONSULTA','reportes.%'),
+    ('CARGA_DATOS','%.ver'),('CARGA_DATOS','procesos.editar'),
+    ('CARGA_DATOS','documentos.subir'),('CARGA_DATOS','documentos.descargar'),('CARGA_DATOS','documentos.corregir'),('CARGA_DATOS','documentos.anular'),
+    ('CARGA_DATOS','documentos.registrar_legalizado'),('CARGA_DATOS','expedientes.descargar'),
+    ('CARGA_DATOS','publicaciones.editar'),('CARGA_DATOS','ofertas.editar'),
+    ('CARGA_DATOS','designaciones.registrar'),('CARGA_DATOS','devoluciones.registrar'),
+    ('CARGA_DATOS','distribucion.reemplazar'),('CARGA_DATOS','ordenes_compra.editar'),
+    ('CARGA_DATOS','proveedores.crear'),('CARGA_DATOS','proveedores.editar'),
+    ('CARGA_DATOS','establecimientos.crear'),('CARGA_DATOS','establecimientos.editar'),
+    ('CARGA_DATOS','reportes.%'),('CARGA_DATOS','rondas.crear'),('CARGA_DATOS','rondas.editar')
   ) AS m(rol, patron)
   JOIN roles r    ON r.codigo = m.rol
   JOIN permisos p ON p.codigo LIKE m.patron
@@ -1969,7 +1980,8 @@ SELECT r.id, f.id
     ('COMPRAS_ANALISTA','PREPARATORIA'),('COMPRAS_ANALISTA','PRECONTRACTUAL'),('COMPRAS_ANALISTA','CONTRACTUAL'),('COMPRAS_ANALISTA','EJECUCION_CONTRACTUAL'),
     ('COMISION_TECNICA','PRECONTRACTUAL'),
     ('CONTRACTUAL','CONTRACTUAL'),('JEFE_ADMIN_CONTRATO','CONTRACTUAL'),('JEFE_ADMIN_CONTRATO','EJECUCION_CONTRACTUAL'),
-    ('ADMIN_CONTRATO','PRECONTRACTUAL'),('ADMIN_CONTRATO','CONTRACTUAL'),('ADMIN_CONTRATO','EJECUCION_CONTRACTUAL')
+    ('ADMIN_CONTRATO','PRECONTRACTUAL'),('ADMIN_CONTRATO','CONTRACTUAL'),('ADMIN_CONTRATO','EJECUCION_CONTRACTUAL'),
+    ('CARGA_DATOS','PREPARATORIA'),('CARGA_DATOS','PRECONTRACTUAL'),('CARGA_DATOS','CONTRACTUAL'),('CARGA_DATOS','EJECUCION_CONTRACTUAL')
   ) AS m(rol, fase)
   JOIN roles r ON r.codigo = m.rol
   JOIN fases f ON f.codigo = m.fase;

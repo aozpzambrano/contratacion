@@ -97,6 +97,11 @@ class ServicioDistribucion
     {
         $proceso->loadMissing('estadoProceso');
 
+        // Administrador de datos: reemplaza el distributivo en cualquier estado
+        if ($usuario->activo && $usuario->tieneRol(Proceso::ROL_CARGA_DATOS) && $usuario->tienePermiso('distribucion.reemplazar')) {
+            return true;
+        }
+
         return $usuario->activo
             && $usuario->tienePermiso('distribucion.reemplazar')
             && $proceso->estadoProceso !== null

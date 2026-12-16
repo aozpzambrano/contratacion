@@ -84,6 +84,9 @@ class ServicioTableroFase
         if (! empty($filtros['estado'])) {
             $consulta->where('p.estado_proceso_id', (int) $filtros['estado']);
         }
+        if (! empty($filtros['proveedor'])) {
+            $consulta->where('oc.proveedor_id', (int) $filtros['proveedor']);
+        }
         if (! empty($filtros['anio'])) {
             $consulta->whereRaw('extract(year from oc.fecha_orden) = ?', [(int) $filtros['anio']]);
         }

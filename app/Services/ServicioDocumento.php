@@ -31,6 +31,9 @@ class ServicioDocumento
     /** Roles que cargan documentos fuera de los estados editables del proceso, si estan asignados. */
     private const ROL_QUE_CARGA_SIEMPRE = 'COMPRAS_ANALISTA';
 
+    /** Estados del documento desde los que la BD permite anular (transiciones_documento). */
+    private const ESTADOS_ANULABLES = ['BORRADOR', 'PENDIENTE_REVISION', 'CON_OBSERVACIONES', 'EN_CORRECCION', 'REVISADO', 'APROBADO'];
+
     /** Estado en que queda el proceso cuando Compras lo devuelve a la unidad despues de legalizado. */
     public const ESTADO_TRAS_DEVOLUCION = 'PARA_REVISION';
 
@@ -60,6 +63,10 @@ class ServicioDocumento
             || ! $this->puedeVerProceso($proceso, $usuario)) {
             return false;
         }
+        // Administrador de datos: carga en cualquier estado del proceso (incluso finalizado)
+        if ($this->esCargaDatos($usuario)) {
+            return true;
+        }
         if ($proceso->estadoProceso?->es_final) {
             return false;
         }
@@ -76,6 +83,12 @@ class ServicioDocumento
         }
 
         return $this->esAnalistaAsignado($proceso, $usuario);
+    }
+
+    /** Rol de carga inicial y correccion de datos (ver Proceso::ROL_CARGA_DATOS). */
+    private function esCargaDatos(User $usuario): bool
+    {
+        return $usuario->tieneRol(Proceso::ROL_CARGA_DATOS);
     }
 
     /** El proceso fue devuelto a la unidad despues de legalizado ("Para revision"). */
@@ -100,6 +113,13 @@ class ServicioDocumento
         if ($this->esOtrosPropio($documento, $usuario)) {
             return $this->puedeSubir($documento->proceso, $usuario)
                 && in_array($documento->estadoDocumento?->codigo, self::ESTADOS_OTROS_PROPIOS, true);
+        }
+
+        // Administrador de datos: elimina en cualquier estado del proceso los documentos que la BD permite anular
+        if ($this->esCargaDatos($usuario)) {
+            return $usuario->activo && $usuario->tienePermiso('documentos.anular')
+                && $this->puedeVerProceso($documento->proceso, $usuario)
+                && in_array($documento->estadoDocumento?->codigo, self::ESTADOS_ANULABLES, true);
         }
 
         return $usuario->activo && $usuario->tienePermiso('documentos.anular')
@@ -147,8 +167,10 @@ class ServicioDocumento
         $proceso = $documento->proceso;
         $estado = $documento->estadoDocumento?->codigo;
 
+        $cargaDatos = $this->esCargaDatos($usuario);
+
         if (! $usuario->activo || ! $usuario->tienePermiso('documentos.subir')
-            || ! $this->puedeVerProceso($proceso, $usuario) || $proceso->estadoProceso?->es_final
+            || ! $this->puedeVerProceso($proceso, $usuario) || ($proceso->estadoProceso?->es_final && ! $cargaDatos)
             || $this->comisionSoloLectura($proceso, $usuario)) {
             return false;
         }
@@ -156,6 +178,11 @@ class ServicioDocumento
         // El Distributivo no admite versiones sueltas: la distribucion se genera al remitir
         if ($documento->tipoDocumento->codigo === 'DISTRIBUTIVO') {
             return false;
+        }
+
+        // Administrador de datos: version nueva en cualquier estado del proceso y del documento (salvo anulado)
+        if ($cargaDatos) {
+            return $estado !== 'ANULADO';
         }
 
         // "Otros documentos": su autor agrega versiones en cualquier etapa en la que pueda subir documentos
@@ -222,6 +249,20 @@ class ServicioDocumento
     {
         if (! $this->puedeSubir($proceso, $usuario)) {
             return collect();
+        }
+
+        // Administrador de datos: los tipos que corresponden al estado alcanzado por el proceso, o a uno anterior (nunca a uno posterior).
+        // Un tipo que no admite varios documentos y ya esta cargado no se ofrece: se le agrega una version desde «Nueva versión».
+        if ($this->esCargaDatos($usuario)) {
+            $cargados = Documento::query()->where('proceso_id', $proceso->id)
+                ->whereHas('estadoDocumento', fn ($q) => $q->where('grupo', '<>', 'anulado'))->pluck('tipo_documento_id');
+            $avance = app(ServicioCorreccionDatos::class);
+
+            return TipoDocumento::query()->where('activo', true)
+                ->where(fn ($q) => $q->where('permite_multiples', true)->orWhereNotIn('id', $cargados))
+                ->orderBy('nombre')->get()
+                ->filter(fn (TipoDocumento $t) => $avance->alcanzado($proceso, $avance->estadoMinimoDelTipo($t)))
+                ->pluck('nombre', 'id');
         }
 
         $faseId = $proceso->estadoMacro?->fase_id;

@@ -4,6 +4,7 @@ namespace App\Filament\Pages;
 
 use App\Services\ServicioGerente;
 use App\Services\ServicioReporteExcel;
+use App\Services\ServicioTableroFase;
 use Filament\Actions\Action;
 use Filament\Pages\Page;
 use Livewire\WithPagination;
@@ -78,6 +79,14 @@ class VistaGerente extends Page
                 ->label('Exportar a Excel')
                 ->icon('heroicon-m-table-cells')
                 ->action(function () {
+                    if ($this->delegaEnContractual()) {
+                        $t = app(ServicioTableroFase::class);
+                        $ruta = $t->generarExcel($t->filasExportacion(auth()->user(), ServicioTableroFase::CONTRACTUAL, $this->filtros()), 'Tablero contractual');
+
+                        return response()->download($ruta, 'tablero_'.$this->modo.'_'.now()->format('Ymd_His').'.xlsx', [
+                            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        ])->deleteFileAfterSend(true);
+                    }
                     $ids = app(ServicioGerente::class)->idsProcesos(auth()->user(), $this->filtros());
                     $ruta = app(ServicioReporteExcel::class)->generar($ids);
                     $nombre = (['tramite' => 'reporte_en_tramite_', 'devueltos' => 'reporte_devueltos_', 'ejecucion' => 'reporte_en_ejecucion_', 'finalizados' => 'reporte_finalizados_'][$this->modo] ?? 'reporte_ordenes_de_compra_').now()->format('Ymd_His').'.xlsx';
@@ -90,7 +99,9 @@ class VistaGerente extends Page
                 ->label('Exportar a CSV')
                 ->icon('heroicon-m-arrow-down-tray')
                 ->action(function () {
-                    $filas = app(ServicioGerente::class)->filasExportacion(auth()->user(), $this->filtros());
+                    $filas = $this->delegaEnContractual()
+                        ? app(ServicioTableroFase::class)->filasExportacion(auth()->user(), ServicioTableroFase::CONTRACTUAL, $this->filtros())
+                        : app(ServicioGerente::class)->filasExportacion(auth()->user(), $this->filtros());
 
                     return response()->streamDownload(function () use ($filas) {
                         $salida = fopen('php://output', 'w');
@@ -104,15 +115,29 @@ class VistaGerente extends Page
         ];
     }
 
+    /** «En ejecución» y «Finalizados» muestran lo mismo que el Tablero Contractual. */
+    private function delegaEnContractual(): bool
+    {
+        return in_array($this->modo, ['ejecucion', 'finalizados'], true);
+    }
+
     protected function getViewData(): array
     {
         $servicio = app(ServicioGerente::class);
         $usuario = auth()->user();
+        $porPagina = in_array($this->porPagina, [10, 25], true) ? $this->porPagina : 10;
+        $delega = $this->delegaEnContractual();
+        $contractual = app(ServicioTableroFase::class);
 
         return [
             'modo' => $this->modo,
-            'procesos' => $servicio->procesos($usuario, $this->filtros(), in_array($this->porPagina, [10, 25], true) ? $this->porPagina : 10),
-            'cifras' => $servicio->cifras($usuario, $this->filtros()),
+            'delega' => $delega,
+            'procesos' => $delega
+                ? $contractual->procesos($usuario, ServicioTableroFase::CONTRACTUAL, $this->filtros(), $porPagina)
+                : $servicio->procesos($usuario, $this->filtros(), $porPagina),
+            'cifras' => $delega
+                ? $contractual->cifras($usuario, ServicioTableroFase::CONTRACTUAL, $this->filtros())
+                : $servicio->cifras($usuario, $this->filtros()),
             'opciones' => $servicio->opciones($usuario, $this->modo),
         ];
     }

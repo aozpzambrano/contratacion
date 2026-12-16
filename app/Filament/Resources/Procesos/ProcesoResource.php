@@ -6,8 +6,12 @@ use App\Filament\Resources\Procesos\Pages\CreateProceso;
 use App\Filament\Resources\Procesos\Pages\EditProceso;
 use App\Filament\Resources\Procesos\Pages\ListProcesos;
 use App\Filament\Resources\Procesos\Pages\ViewProceso;
+use App\Filament\Resources\Procesos\RelationManagers\DesignacionesRelationManager;
 use App\Filament\Resources\Procesos\RelationManagers\DistribucionRelationManager;
+use App\Filament\Resources\Procesos\RelationManagers\OrdenCompraRelationManager;
 use App\Filament\Resources\Procesos\RelationManagers\DocumentosRelationManager;
+use App\Filament\Resources\Procesos\RelationManagers\OfertasRelationManager;
+use App\Filament\Resources\Procesos\RelationManagers\PublicacionesRelationManager;
 use App\Filament\Resources\Procesos\RelationManagers\EstadosEntregaRelationManager;
 use App\Filament\Resources\Procesos\RelationManagers\HistorialRelationManager;
 use App\Filament\Resources\Procesos\Schemas\ProcesoForm;
@@ -63,7 +67,7 @@ class ProcesoResource extends Resource
 
     public static function getRelations(): array
     {
-        return [DocumentosRelationManager::class, DistribucionRelationManager::class, EstadosEntregaRelationManager::class, HistorialRelationManager::class];
+        return [DocumentosRelationManager::class, PublicacionesRelationManager::class, OfertasRelationManager::class, DesignacionesRelationManager::class, OrdenCompraRelationManager::class, DistribucionRelationManager::class, EstadosEntregaRelationManager::class, HistorialRelationManager::class];
     }
 
     public static function getPages(): array

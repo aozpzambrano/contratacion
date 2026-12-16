@@ -30,6 +30,11 @@ class Oferta extends Model
         return $this->belongsTo(EstadoOferta::class, 'estado_oferta_id');
     }
 
+    public function archivos(): HasMany
+    {
+        return $this->hasMany(OfertaArchivo::class, 'oferta_id');
+    }
+
     public function items(): HasMany
     {
         return $this->hasMany(OfertaItem::class, 'oferta_id');

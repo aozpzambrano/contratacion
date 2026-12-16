@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Procesos\RelationManagers;
 
 use App\Filament\Resources\Procesos\Pages\ViewProceso;
 use App\Models\Documento;
+use App\Models\Proceso;
 use App\Models\TipoDocumento;
 use App\Services\ServicioDocumento;
 use App\Services\ServicioDocumentoFijo;
@@ -68,7 +69,7 @@ class DocumentosRelationManager extends RelationManager
                     ->label('Subir documento')
                     ->icon('heroicon-o-arrow-up-tray')
                     // en Inicio los documentos se cargan desde "Enviar a revision"
-                    ->visible(fn () => $this->getOwnerRecord()->estadoProceso?->codigo !== 'INICIO'
+                    ->visible(fn () => (auth()->user()->tieneRol(Proceso::ROL_CARGA_DATOS) || $this->getOwnerRecord()->estadoProceso?->codigo !== 'INICIO')
                         && $servicio->tiposDisponibles($this->getOwnerRecord(), auth()->user())->isNotEmpty())
                     ->modalHeading('Subir documento')
                     ->schema([

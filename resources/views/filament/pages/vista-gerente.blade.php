@@ -2,12 +2,15 @@
     {{-- Selector: con orden de compra / en trámite / devueltos --}}
     <div style="display:flex; flex-wrap:wrap; gap:0.5rem;">
         <x-filament::button type="button" :color="$modo === 'orden' ? 'primary' : 'gray'" wire:click="cambiarModo('orden')">Con orden de compra</x-filament::button>
-        <x-filament::button type="button" :color="$modo === 'ejecucion' ? 'primary' : 'gray'" wire:click="cambiarModo('ejecucion')">En ejecución</x-filament::button>
-        <x-filament::button type="button" :color="$modo === 'finalizados' ? 'primary' : 'gray'" wire:click="cambiarModo('finalizados')">Finalizados</x-filament::button>
         <x-filament::button type="button" :color="$modo === 'tramite' ? 'primary' : 'gray'" wire:click="cambiarModo('tramite')">En trámite</x-filament::button>
         <x-filament::button type="button" :color="$modo === 'devueltos' ? 'primary' : 'gray'" wire:click="cambiarModo('devueltos')">Devueltos</x-filament::button>
+        <x-filament::button type="button" :color="$modo === 'ejecucion' ? 'primary' : 'gray'" wire:click="cambiarModo('ejecucion')">En ejecución</x-filament::button>
+        <x-filament::button type="button" :color="$modo === 'finalizados' ? 'primary' : 'gray'" wire:click="cambiarModo('finalizados')">Finalizados</x-filament::button>
     </div>
 
+    @if ($delega)
+        @include('filament.pages.partials.tablero-fase-cifras', ['fase' => 'contractual', 'sinOrden' => false, 'modos' => \App\Services\ServicioTableroFase::MODOS_CONTRACTUAL])
+    @else
     {{-- Cifras globales (de los procesos filtrados) --}}
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:1rem;">
         @if (in_array($modo, ['tramite', 'devueltos'], true))
@@ -49,6 +52,7 @@
             </x-filament::section>
         @endif
     </div>
+    @endif
 
     {{-- Filtros --}}
     <x-filament::section heading="Filtros">
@@ -98,6 +102,9 @@
         </div>
     </x-filament::section>
 
+    @if ($delega)
+        @include('filament.pages.partials.tablero-fase-detalle', ['fase' => 'contractual', 'sinOrden' => false])
+    @else
     {{-- Una tarjeta por proceso --}}
     @forelse ($procesos as $p)
         <x-filament::section wire:key="proceso-{{ $modo }}-{{ $p->id }}">
@@ -157,6 +164,7 @@
     @empty
         <x-filament::section><div style="opacity:0.7;">{{ ['tramite' => 'No hay procesos en trámite para los filtros indicados.', 'devueltos' => 'No hay procesos devueltos para los filtros indicados.', 'ejecucion' => 'No hay procesos en ejecución para los filtros indicados.', 'finalizados' => 'No hay procesos finalizados para los filtros indicados.'][$modo] ?? 'No hay procesos con orden de compra para los filtros indicados.' }}</div></x-filament::section>
     @endforelse
+    @endif
 
     @if ($procesos->total() > 10)
         <x-filament::pagination :paginator="$procesos" :page-options="[10, 25]" current-page-option-property="porPagina" />

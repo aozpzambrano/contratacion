@@ -609,8 +609,11 @@ class DashboardTest extends TestCase
         $this->actingAs($this->gerente);
         Livewire::test(VistaGerente::class)->assertSee('En ejecución')->assertSee('Finalizados')
             ->call('cambiarModo', 'ejecucion')->assertSet('modo', 'ejecucion')->assertSee('OC-E')->assertDontSee('OC-F')
+            ->assertSee('Multas')->assertSee('Trámite de pago')->assertSee('Monto total')
             ->call('cambiarModo', 'finalizados')->assertSee('OC-F')->assertDontSee('OC-E')
             ->callAction('exportar')->assertFileDownloaded();
+        Livewire::test(VistaGerente::class)->call('cambiarModo', 'ejecucion')->callAction('exportarExcel')->assertFileDownloaded();
+        $this->assertContains('Multas', app(\App\Services\ServicioTableroFase::class)->filasExportacion($this->gerente, 'contractual', ['modo' => 'ejecucion'])[0]);
         $this->assertCount(3, $s->filasExportacion($this->gerente, ['modo' => 'ejecucion']), 'encabezado + 2 ítems del proceso en ejecución');
     }
 

@@ -37,7 +37,10 @@ class Proceso extends Model
     public const CATEGORIAS_LARGO = self::CATEGORIAS;
 
     /** Roles que ven todos los procesos. El resto ve solo los asignados (y la unidad requirente, los que creo). */
-    public const ROLES_VEN_TODOS = ['ADMIN', 'CONSULTA', 'COMPRAS_JEFE'];
+    public const ROLES_VEN_TODOS = ['ADMIN', 'CONSULTA', 'COMPRAS_JEFE', self::ROL_CARGA_DATOS];
+
+    /** Rol de carga inicial y correccion: edita procesos y carga documentos en cualquier estado, sin pasar por el flujo. */
+    public const ROL_CARGA_DATOS = 'CARGA_DATOS';
 
     /** Roles que ven todos los procesos que estan en la fase Contractual (suscripcion, designacion, administracion y cierre). */
     public const ROLES_FASE_CONTRACTUAL = ['CONTRACTUAL', 'JEFE_ADMIN_CONTRATO'];
@@ -78,6 +81,16 @@ class Proceso extends Model
     }
 
     /** Orden de compra del proceso (se registra al suscribir y legalizar el contrato). */
+    public function designaciones(): HasMany
+    {
+        return $this->hasMany(Designacion::class, 'proceso_id')->orderBy('id');
+    }
+
+    public function ordenesCompra(): HasMany
+    {
+        return $this->hasMany(OrdenCompra::class, 'proceso_id')->orderBy('id');
+    }
+
     public function ordenCompra(): HasOne
     {
         return $this->hasOne(OrdenCompra::class, 'proceso_id')->latestOfMany();
