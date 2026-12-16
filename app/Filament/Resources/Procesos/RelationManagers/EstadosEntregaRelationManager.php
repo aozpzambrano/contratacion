@@ -6,6 +6,7 @@ use App\Models\DistribucionParcial;
 use App\Services\ServicioCargaEntregas;
 use App\Services\ServicioDocumento;
 use App\Services\ServicioReporteEntregas;
+use App\Services\ServicioVisitasInSitu;
 use App\Services\ServicioEstadosEntrega;
 use DomainException;
 use Filament\Actions\Action;
@@ -26,6 +27,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\HtmlString;
 
 /**
@@ -145,6 +147,9 @@ class EstadosEntregaRelationManager extends RelationManager
                     if ($r['advertencias'] !== []) {
                         $avisos[] = count($r['advertencias']).' advertencia(s) de datos descriptivos: '.implode(' | ', array_slice($r['advertencias'], 0, ServicioCargaEntregas::MAX_MENSAJES)).(count($r['advertencias']) > ServicioCargaEntregas::MAX_MENSAJES ? ' …' : '');
                     }
+                    if (($r['visitas'] ?? 0) > 0) {
+                        $avisos[] = "Visita in situ: {$r['visitas']} establecimiento(s) registrado(s) o actualizado(s).";
+                    }
                     Notification::make()->title("{$cfg['nombre']} cargada: {$r['actualizadas']} entrega(s) {$cfg['resultado']}")
                         ->body(new HtmlString(nl2br(e(implode("\n", $avisos)))))
                         ->success()->persistent($avisos !== [])->send();
@@ -218,6 +223,53 @@ class EstadosEntregaRelationManager extends RelationManager
             });
     }
 
+    /** @var array<int, array<string, mixed>>|null */
+    private ?array $visitasCache = null;
+
+    /** Visitas in situ por establecimiento del proceso (se carga una vez por pantalla). */
+    private function visitas(): array
+    {
+        return $this->visitasCache ??= app(ServicioVisitasInSitu::class)->establecimientos((int) $this->getOwnerRecord()->getKey());
+    }
+
+    private function puedeVisitas(): bool
+    {
+        return app(ServicioVisitasInSitu::class)->puedeRegistrar($this->getOwnerRecord(), auth()->user());
+    }
+
+    private function accionVisita(): Action
+    {
+        return Action::make('visita_in_situ')
+            ->label('Visita in situ')
+            ->icon('heroicon-o-map-pin')
+            ->color('info')
+            ->visible(fn () => $this->puedeVisitas())
+            ->modalHeading(fn (DistribucionParcial $record) => 'Visita in situ: '.$record->linea->establecimiento->codigo.' - '.$record->linea->establecimiento->entidad)
+            ->modalDescription('Se registra una sola visita por establecimiento (aplica a todas sus entregas). Puede corregirla después.')
+            ->fillForm(fn (DistribucionParcial $record) => [
+                'fecha' => $this->visitas()[(int) $record->linea->establecimiento_id]['fecha'] ?? null,
+                'observacion' => $this->visitas()[(int) $record->linea->establecimiento_id]['observacion'] ?? null,
+            ])
+            ->schema([
+                DatePicker::make('fecha')->label('Fecha de la visita in situ')->required()->native(false)->displayFormat('d/m/Y'),
+                Textarea::make('observacion')->label('Observación (opcional)')->maxLength(ServicioVisitasInSitu::MAX_OBSERVACION)->rows(3),
+            ])
+            ->action(function (DistribucionParcial $record, array $data) {
+                try {
+                    $corregida = app(ServicioVisitasInSitu::class)->registrar(
+                        $this->getOwnerRecord(), auth()->user(), (int) $record->linea->establecimiento_id,
+                        $data['fecha'] ?? null, $data['observacion'] ?? null,
+                    );
+                } catch (DomainException $e) {
+                    Notification::make()->title('No se registró la visita in situ')->body($e->getMessage())->danger()->persistent()->send();
+
+                    return;
+                }
+                $this->visitasCache = null;
+                Notification::make()->title($corregida ? 'Visita in situ actualizada' : 'Visita in situ registrada')->success()->send();
+            });
+    }
+
     private function accionReporte(): Action
     {
         return Action::make('reporte_entregas')
@@ -263,7 +315,9 @@ class EstadosEntregaRelationManager extends RelationManager
             ->getDescriptionFromRecordUsing(function (DistribucionParcial $r) use ($conteo) {
                 $c = $conteo()[(int) $r->linea->establecimiento_id] ?? ['total' => 0, 'entregadas' => 0];
 
-                return "{$c['total']} entrega(s) (parciales) · {$c['entregadas']} entregada(s)";
+                $v = $this->visitas()[(int) $r->linea->establecimiento_id]['fecha'] ?? null;
+
+                return "{$c['total']} entrega(s) (parciales) · {$c['entregadas']} entregada(s) · Visita in situ: ".($v ? date('d/m/Y', strtotime((string) $v)) : 'pendiente');
             })
             ->orderQueryUsing(fn (Builder $query, string $direction) => $query->orderBy(
                 DB::raw('(select l.establecimiento_id from distribucion_lineas l where l.id = distribucion_parciales.linea_id)'), $direction))
@@ -287,7 +341,7 @@ class EstadosEntregaRelationManager extends RelationManager
             ])
             ->defaultGroup('establecimiento')
             ->groupingDirectionSettingHidden()
-            ->description(fn () => app(ServicioEstadosEntrega::class)->textoResumen((int) $this->getOwnerRecord()->getKey()))
+            ->description(fn () => app(ServicioEstadosEntrega::class)->textoResumen((int) $this->getOwnerRecord()->getKey()).' · '.app(ServicioVisitasInSitu::class)->textoResumen((int) $this->getOwnerRecord()->getKey()))
             ->paginated([25, 50, 100])
             ->defaultPaginationPageOption(50)
             ->emptyStateHeading('La distribución todavía no tiene entregas')
@@ -308,6 +362,14 @@ class EstadosEntregaRelationManager extends RelationManager
                 TextColumn::make('bultos')->label('Bultos/cajas')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('fecha_vencimiento_lote')->label('Vence lote')->date('d/m/Y')->placeholder('-')->toggleable(),
                 TextColumn::make('fecha_entrega_real')->label('Entrega real')->date('d/m/Y')->placeholder('-')->toggleable(),
+                TextColumn::make('visita_in_situ')->label('Visita in situ')->toggleable()
+                    ->state(function (DistribucionParcial $r) {
+                        $v = $this->visitas()[(int) $r->linea->establecimiento_id] ?? null;
+
+                        return $v && $v['fecha'] ? date('d/m/Y', strtotime((string) $v['fecha'])) : 'Pendiente';
+                    })
+                    ->badge()->color(fn (string $state) => $state === 'Pendiente' ? 'gray' : 'success')
+                    ->tooltip(fn (DistribucionParcial $r) => $this->visitas()[(int) $r->linea->establecimiento_id]['observacion'] ?? null),
                 TextColumn::make('estado_actualizado_at')->label('Actualizado')->dateTime('d/m/Y H:i')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
             ])
             ->headerActions([
@@ -340,6 +402,7 @@ class EstadosEntregaRelationManager extends RelationManager
             ->recordActions([
                 $this->accionCorregirFecha(),
                 $this->accionCantidadEntregada(),
+                $this->accionVisita(),
                 Action::make('historial')
                     ->label('Historial')
                     ->icon('heroicon-o-clock')

@@ -56,12 +56,14 @@ class ServicioReporteEntregas
     {
         return collect(DB::select("
             select i.numero_linea, i.cum, i.descripcion, p.numero_parcial, p.fecha_entrega, e.codigo as unicodigo, e.entidad, e.provincia,
-                   p.cantidad, p.estado, p.fecha_entrega_real, p.cantidad_entregada, l.id as linea_id
+                   p.cantidad, p.estado, p.fecha_entrega_real, p.cantidad_entregada, l.id as linea_id,
+                   v.fecha_visita, v.observacion as observacion_visita
               from distribucion_parciales p
               join distribucion_lineas l on l.id = p.linea_id
               join distribuciones d on d.id = l.distribucion_id
               join proceso_items i on i.id = d.proceso_item_id
               join establecimientos e on e.id = l.establecimiento_id
+              left join visitas_in_situ v on v.proceso_id = p.proceso_id and v.establecimiento_id = e.id
              where p.proceso_id = ?
              order by i.numero_linea, e.codigo, p.numero_parcial", [$procesoId]));
     }
@@ -80,12 +82,13 @@ class ServicioReporteEntregas
     {
         $r = [['Ítem', 'CUM', 'Descripción', 'Número de entrega planificada', 'Fecha de entrega planificada', 'Unicódigo establecimiento', 'Establecimiento',
             'Provincia', 'Cantidad planificada', 'Estado', 'Entrega confirmada', 'Entrega realizada', 'Fecha de entrega realizada',
-            'Unicódigo establecimiento entrega realizada', 'Cantidad entregada realizada']];
+            'Unicódigo establecimiento entrega realizada', 'Cantidad entregada realizada', 'Fecha de visita in situ', 'Observación de la visita in situ']];
         foreach ($filas as $f) {
             $real = $this->realizada($f);
             $r[] = [$f->numero_linea, $f->cum, $f->descripcion, (int) $f->numero_parcial, $f->fecha_entrega, $f->unicodigo, $f->entidad, $f->provincia,
                 (int) $f->cantidad, ServicioEstadosEntrega::ESTADOS[$f->estado] ?? $f->estado, $this->confirmada($f) ? 'Sí' : 'No', $real ? 'Sí' : 'No',
-                $real ? $f->fecha_entrega_real : null, $real ? $f->unicodigo : null, $real ? (int) ($f->cantidad_entregada ?? $f->cantidad) : null];
+                $real ? $f->fecha_entrega_real : null, $real ? $f->unicodigo : null, $real ? (int) ($f->cantidad_entregada ?? $f->cantidad) : null,
+                $f->fecha_visita, $f->observacion_visita];
         }
 
         return $r;
@@ -102,6 +105,7 @@ class ServicioReporteEntregas
             'realizadas' => $real->count(),
             'cantidad_entregada' => (int) $real->sum(fn ($f) => (int) ($f->cantidad_entregada ?? $f->cantidad)),
             'establecimientos' => $filas->pluck('unicodigo')->unique()->count(),
+            'visitados' => $filas->filter(fn ($f) => $f->fecha_visita !== null)->pluck('unicodigo')->unique()->count(),
         ];
     }
 
@@ -130,6 +134,8 @@ class ServicioReporteEntregas
             ['Número de entregas realizadas', $t['realizadas']],
             ['Cantidad total entregada realizada', $t['cantidad_entregada']],
             ['Establecimientos', $t['establecimientos']],
+            ['Establecimientos con visita in situ', $t['visitados']],
+            ['Establecimientos con visita in situ pendiente', $t['establecimientos'] - $t['visitados']],
         ];
     }
 }

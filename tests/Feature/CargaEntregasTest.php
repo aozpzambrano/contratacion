@@ -842,4 +842,109 @@ class CargaEntregasTest extends TestCase
             ->assertSee('Descargar plantilla')
             ->assertDontSee('Cargar fechas reales de entrega');
     }
+    // ---- visita in situ en el Excel de la orden de distribucion (entrega 22)
+
+    /**
+     * Agrega al Excel de la orden las columnas de visita in situ. $visitas: «T0001» => [fecha, observacion] para todas las filas
+     * del establecimiento, o «T0001#2» => [...] para su segunda fila.
+     */
+    private function conVisitas(array $filas, array $visitas): array
+    {
+        $filas[0] = [...$filas[0], 'FECHA VISITA IN SITU', 'OBSERVACION VISITA IN SITU'];
+        $vistos = [];
+        foreach (array_slice(array_keys($filas), 1) as $indice) {
+            $codigo = (string) $filas[$indice][3];
+            $vistos[$codigo] = ($vistos[$codigo] ?? 0) + 1;
+            $filas[$indice] = [...$filas[$indice], ...($visitas["{$codigo}#{$vistos[$codigo]}"] ?? $visitas[$codigo] ?? ['', ''])];
+        }
+
+        return $filas;
+    }
+
+    private function idEstablecimiento(string $codigo): int
+    {
+        return (int) DB::table('establecimientos')->where('codigo', $codigo)->value('id');
+    }
+
+    public function test_la_orden_registra_la_visita_in_situ_y_admite_fecha_futura(): void
+    {
+        $futura = now(ServicioEstadosEntrega::ZONA_HORARIA)->addDays(30);
+        $f = $futura->format('d/m/Y');
+        $r = $this->cargar($this->conVisitas($this->filas($this->todasConDatos()), ['T0001' => [$f, 'Programada'], 'T0002' => ['10/12/2026', '']]));
+        $this->assertSame(4, $r['actualizadas']);
+        $this->assertSame(2, $r['visitas']);
+        $v = DB::table('visitas_in_situ')->where('establecimiento_id', $this->idEstablecimiento('T0001'))->first();
+        $this->assertSame($futura->toDateString(), $v->fecha_visita);
+        $this->assertSame('Programada', $v->observacion);
+        $this->assertSame('2026-12-10', DB::table('visitas_in_situ')->where('establecimiento_id', $this->idEstablecimiento('T0002'))->value('fecha_visita'));
+        $this->assertNull(DB::table('visitas_in_situ')->where('establecimiento_id', $this->idEstablecimiento('T0002'))->value('observacion'));
+    }
+
+    public function test_un_archivo_solo_con_visitas_no_exige_pdf_ni_cambia_estados(): void
+    {
+        $this->cargar($this->filas($this->todasConDatos()));
+        $r = $this->carga->cargar($this->proceso, $this->administrador, 'orden',
+            $this->xlsxTemporal($this->conVisitas($this->filas([]), ['T0001' => ['11/12/2026', 'ok'], 'T0002' => ['12/12/2026', '']])), []);
+        $this->assertSame(0, $r['actualizadas']);
+        $this->assertSame(2, $r['visitas']);
+        $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'EN_TRANSITO')->count());
+        $this->assertSame(2, DB::table('visitas_in_situ')->count());
+    }
+
+    public function test_sin_visitas_ni_datos_sigue_rechazando_y_exigiendo_pdf(): void
+    {
+        try {
+            $this->carga->cargar($this->proceso, $this->administrador, 'orden', $this->xlsxTemporal($this->filas($this->todasConDatos())), []);
+            $this->fail('Debia exigir PDF');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('PDF', $e->getMessage());
+        }
+        try {
+            $this->cargar($this->conVisitas($this->filas([]), []));
+            $this->fail('Debia rechazar');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('no actualiza ninguna entrega', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('visitas_in_situ')->count());
+    }
+
+    public function test_visita_incoherente_o_invalida_rechaza_todo_el_archivo(): void
+    {
+        $casos = [
+            'distintas fechas' => [['T0001#1' => ['10/12/2026', ''], 'T0001#2' => ['11/12/2026', '']], 'no coincide'],
+            'observacion sin fecha' => [['T0001' => ['', 'solo texto']], 'pero no la FECHA'],
+            'fecha invalida' => [['T0001' => ['32/13/2026', '']], 'no es una fecha válida'],
+        ];
+        foreach ($casos as $nombre => [$visitas, $texto]) {
+            try {
+                $this->cargar($this->conVisitas($this->filas($this->todasConDatos()), $visitas));
+                $this->fail("Debia rechazar: {$nombre}");
+            } catch (DomainException $e) {
+                $this->assertStringContainsString($texto, $e->getMessage(), $nombre);
+            }
+        }
+        $this->sinCambios();
+        $this->assertSame(0, DB::table('visitas_in_situ')->count());
+    }
+
+    public function test_la_plantilla_de_la_orden_trae_las_columnas_de_visita_con_lo_registrado(): void
+    {
+        app(\App\Services\ServicioVisitasInSitu::class)->registrar($this->proceso, $this->administrador, $this->idEstablecimiento('T0001'), '2026-12-10', 'ya visitado');
+        $ruta = $this->carga->plantilla($this->proceso, 'orden');
+        $lector = new Reader;
+        $lector->open($ruta);
+        $filas = [];
+        foreach ($lector->getSheetIterator() as $hoja) {
+            foreach ($hoja->getRowIterator() as $fila) {
+                $filas[] = array_map(fn ($c) => $c instanceof \DateTimeInterface ? $c->format('d/m/Y') : (string) $c, $fila->toArray());
+            }
+            break;
+        }
+        $lector->close();
+        @unlink($ruta);
+        $n = count($filas[0]);
+        $this->assertSame(['FECHA VISITA IN SITU', 'OBSERVACION VISITA IN SITU'], array_slice($filas[0], $n - 2));
+        $this->assertSame(['10/12/2026', 'ya visitado'], array_slice($filas[1], $n - 2));
+        $this->assertSame(['', ''], array_slice($filas[3], $n - 2));
+    }
 }

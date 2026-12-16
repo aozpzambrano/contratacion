@@ -53,7 +53,8 @@ class ServicioCargaEntregas
             'estado_hacia' => 'En tránsito',
             'pdf_obligatorio' => true,
             'pdf_etiqueta' => 'Orden de distribución legalizada (PDF)',
-            'descripcion' => 'El Excel actualiza lote(s), fecha de entrega y fecha de vencimiento/expiración, y deja las entregas «En tránsito». Admite el formato de la orden de distribución: sin columna PARCIAL, la CANTIDAD A ENTREGAR identifica el parcial; varios lotes en una celda (uno por línea, con sus fechas de elaboración y expiración); y, si vienen, bultos, valores, fecha de despacho y hora de entrega. El PDF legalizado queda como respaldo en el expediente. Se valida completo; si algo no cuadra no cambia nada. Cada fila indica el PARCIAL (PARCIAL 1, 2… o TOTAL para todas las entregas del establecimiento; sin columna PARCIAL se toma la entrega total). Las filas sin datos o que no estén «Por recibir» se saltan y conservan su estado.',
+            'descripcion' => 'El Excel actualiza lote(s), fecha de entrega y fecha de vencimiento/expiración, y deja las entregas «En tránsito». Admite el formato de la orden de distribución: sin columna PARCIAL, la CANTIDAD A ENTREGAR identifica el parcial; varios lotes en una celda (uno por línea, con sus fechas de elaboración y expiración); y, si vienen, bultos, valores, fecha de despacho y hora de entrega. El PDF legalizado queda como respaldo en el expediente. Opcionalmente trae FECHA VISITA IN SITU (puede ser programada, futura) y OBSERVACION VISITA IN SITU por establecimiento: registra la visita in situ aunque la fila no tenga datos de la orden. Se valida completo; si algo no cuadra no cambia nada. Cada fila indica el PARCIAL (PARCIAL 1, 2… o TOTAL para todas las entregas del establecimiento; sin columna PARCIAL se toma la entrega total). Las filas sin datos o que no estén «Por recibir» se saltan y conservan su estado.',
+            'visitas' => true,
             'resultado' => 'en tránsito',
             'archivo_plantilla' => 'orden_distribucion_plantilla.xlsx',
         ],
@@ -107,6 +108,8 @@ class ServicioCargaEntregas
         'parcial' => ['PARCIAL', 'NUMERO PARCIAL', 'NUMERO DE PARCIAL', 'NRO PARCIAL', 'NRO. PARCIAL', 'NO. PARCIAL'],
         'lote' => ['LOTE', 'NUMERO DE LOTE', 'NUMERO LOTE'],
         'fecha_entrega' => ['FECHA ENTREGA', 'FECHA DE ENTREGA'],
+        'fecha_visita' => ['FECHA VISITA IN SITU', 'FECHA DE VISITA IN SITU', 'FECHA VISITA', 'FECHA DE VISITA'],
+        'observacion_visita' => ['OBSERVACION VISITA IN SITU', 'OBSERVACION DE LA VISITA IN SITU', 'OBSERVACION VISITA'],
         'fecha_entrega_real' => ['FECHA REAL DE ENTREGA', 'FECHA REAL ENTREGA', 'FECHA ENTREGA REAL', 'FECHA DE ENTREGA REAL'],
         'fecha_vencimiento_lote' => ['FECHA VENCIMIENTO', 'FECHA DE VENCIMIENTO', 'FECHA VENCIMIENTO LOTE', 'FECHA DE VENCIMIENTO DEL LOTE', 'FECHA VENCIMIENTO DEL LOTE', 'FECHA EXPIRACION', 'FECHA DE EXPIRACION'],
     ];
@@ -114,6 +117,7 @@ class ServicioCargaEntregas
     public function __construct(
         private readonly ServicioEjecucion $ejecucion,
         private readonly ServicioDistribucion $distribucion,
+        private readonly ServicioVisitasInSitu $visitas,
     ) {}
 
     public function etapa(string $etapa): array
@@ -141,7 +145,8 @@ class ServicioCargaEntregas
         $local = tempnam(sys_get_temp_dir(), 'plantilla').'.xlsx';
         $escritor = new EscritorXlsx;
         $escritor->openToFile($local);
-        $escritor->addRow(Row::fromValues([...array_values(self::TITULOS_FIJAS), 'PARCIAL', 'CANTIDAD DEL PARCIAL', ...array_values($cfg['campos']), ...(isset($cfg['solo_estado']) ? ['ESTADO'] : [])]));
+        $escritor->addRow(Row::fromValues([...array_values(self::TITULOS_FIJAS), 'PARCIAL', 'CANTIDAD DEL PARCIAL', ...array_values($cfg['campos']), ...(isset($cfg['solo_estado']) ? ['ESTADO'] : []), ...(! empty($cfg['visitas']) ? ['FECHA VISITA IN SITU', 'OBSERVACION VISITA IN SITU'] : [])]));
+        $visitas = ! empty($cfg['visitas']) ? $this->visitas->establecimientos($proceso->id) : [];
 
         $filas = DB::table('distribucion_parciales as p')
             ->join('distribucion_lineas as l', 'l.id', '=', 'p.linea_id')
@@ -150,7 +155,7 @@ class ServicioCargaEntregas
             ->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')
             ->where('p.proceso_id', $proceso->id)->where('p.estado', $cfg['desde'])
             ->orderBy('i.numero_linea')->orderBy('e.codigo')->orderBy('p.numero_parcial')
-            ->select('p.lote', 'p.fecha_entrega', 'p.fecha_vencimiento_lote', 'p.fecha_entrega_real', 'i.cum', 'i.descripcion', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.nivel', 'e.tipologia', 'l.cantidad_requerida', 'p.numero_parcial', 'p.cantidad as cantidad_parcial')
+            ->select('e.id as establecimiento_id', 'p.lote', 'p.fecha_entrega', 'p.fecha_vencimiento_lote', 'p.fecha_entrega_real', 'i.cum', 'i.descripcion', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.nivel', 'e.tipologia', 'l.cantidad_requerida', 'p.numero_parcial', 'p.cantidad as cantidad_parcial')
             ->cursor();
         foreach ($filas as $f) {
             $escritor->addRow(Row::fromValues([
@@ -159,6 +164,10 @@ class ServicioCargaEntregas
                 ...array_map(fn () => '', array_keys($cfg['campos'])),
                 // en la liberacion se escribe «Liberado» en las filas que corresponda; las demas conservan su estado
                 ...(isset($cfg['solo_estado']) ? [ServicioEstadosEntrega::ESTADOS[$cfg['desde']]] : []),
+                ...(! empty($cfg['visitas']) ? [
+                    ($visitas[(int) $f->establecimiento_id]['fecha'] ?? null) ? date('d/m/Y', strtotime((string) $visitas[(int) $f->establecimiento_id]['fecha'])) : '',
+                    $visitas[(int) $f->establecimiento_id]['observacion'] ?? '',
+                ] : []),
             ]));
         }
         $escritor->close();
@@ -201,6 +210,7 @@ class ServicioCargaEntregas
         $actualizar = [];
         $omitidas = [];
         $vistas = [];
+        $visitas = [];
 
         foreach ($filas as $numero => $c) {
             $cum = $this->distribucion->normalizarCum((string) ($c[$mapa['cum']] ?? ''));
@@ -224,6 +234,11 @@ class ServicioCargaEntregas
             if ($requerida !== (int) $linea['requerida']) {
                 $errores[] = "fila {$numero}: la CANTIDAD REQUERIDA ({$this->texto($c[$mapa['requerida']] ?? null)}) no coincide con el distributivo ({$linea['requerida']}) del CUM {$cum} en {$codigo}";
 
+                continue;
+            }
+
+            // visita in situ del establecimiento (solo en la orden de distribucion); se registra aunque la fila no traiga datos de la orden
+            if (! empty($cfg['visitas']) && ! $this->leerVisita($c, $mapa, (int) $linea['establecimiento']->id, $codigo, $numero, $visitas, $errores)) {
                 continue;
             }
 
@@ -392,7 +407,7 @@ class ServicioCargaEntregas
                 implode("\n", array_slice($errores, 0, self::MAX_ERRORES)).($mas > 0 ? "\ny {$mas} más." : '')
             );
         }
-        if ($actualizar === []) {
+        if ($actualizar === [] && $visitas === []) {
             throw new DomainException('El archivo no actualiza ninguna entrega: no trae datos de la etapa o las entregas ya no están en «'.ServicioEstadosEntrega::ESTADOS[$cfg['desde']].'».'
                 .($omitidas !== [] ? "\n".implode("\n", array_slice($omitidas, 0, self::MAX_MENSAJES)) : ''));
         }
@@ -401,7 +416,7 @@ class ServicioCargaEntregas
         $pendientes = DB::table('distribucion_parciales')->where('proceso_id', $proceso->id)->where('estado', $cfg['desde'])
             ->whereNotIn('id', $idsActualizar)->count();
 
-        return ['actualizar' => $actualizar, 'omitidas' => $omitidas, 'advertencias' => $advertencias, 'pendientes' => $pendientes];
+        return ['actualizar' => $actualizar, 'omitidas' => $omitidas, 'advertencias' => $advertencias, 'pendientes' => $pendientes, 'visitas' => array_values($visitas)];
     }
 
     /**
@@ -425,10 +440,11 @@ class ServicioCargaEntregas
             $tipo = TipoDocumento::where('codigo', $cfg['tipo'])->where('activo', true)->first()
                 ?? throw new DomainException("El tipo de documento «{$cfg['nombre']}» no está disponible.");
 
-            if (! $conPdf && ($cfg['pdf_obligatorio'] ?? true)) {
+            $analisis = $this->analizar($proceso, (string) ($excel[0] ?? ''), (string) ($excel[1] ?? ''), $etapa);
+            // el PDF legalizado se exige cuando el archivo actualiza entregas; un archivo que solo trae visitas in situ no lo necesita
+            if (! $conPdf && ($cfg['pdf_obligatorio'] ?? true) && $analisis['actualizar'] !== []) {
                 throw new DomainException("Cargue «{$cfg['nombre']}» legalizada (PDF).");
             }
-            $analisis = $this->analizar($proceso, (string) ($excel[0] ?? ''), (string) ($excel[1] ?? ''), $etapa);
 
             $hacia = $cfg['hacia'];
             DB::transaction(function () use ($proceso, $usuario, $cfg, $tipo, $pdfs, $excel, $analisis, $hacia, $etapa) {
@@ -471,6 +487,9 @@ class ServicioCargaEntregas
                 foreach (array_chunk($historial, 500) as $lote) {
                     DB::table('distribucion_estados_historial')->insert($lote);
                 }
+                if ($analisis['visitas'] !== []) {
+                    $this->visitas->guardarVarias($proceso, $usuario, $analisis['visitas']);
+                }
                 DB::table('auditoria')->insert([
                     'user_id' => $usuario->id,
                     'evento' => 'distribucion.carga_masiva',
@@ -478,7 +497,7 @@ class ServicioCargaEntregas
                     'entidad_id' => $proceso->id,
                     'valores_nuevos' => json_encode([
                         'etapa' => $etapa, 'archivo' => $excel[1] ?? null, 'documento_ids' => $documentos,
-                        'actualizadas' => count($ids), 'omitidas' => count($analisis['omitidas']), 'estado' => $hacia,
+                        'actualizadas' => count($ids), 'omitidas' => count($analisis['omitidas']), 'estado' => $hacia, 'visitas' => count($analisis['visitas']),
                     ]),
                 ]);
             });
@@ -488,6 +507,7 @@ class ServicioCargaEntregas
                 'omitidas' => $analisis['omitidas'],
                 'advertencias' => $analisis['advertencias'],
                 'pendientes' => $analisis['pendientes'],
+                'visitas' => count($analisis['visitas']),
             ];
         } catch (QueryException $e) {
             $this->ejecucion->limpiar(array_slice($temporales, 1));
@@ -503,6 +523,50 @@ class ServicioCargaEntregas
 
     // ---------------------------------------------------------------- lectura y apoyo
 
+    /**
+     * Lee la visita in situ de una fila (por establecimiento). Todas las filas del mismo establecimiento deben traer lo mismo.
+     * La fecha puede ser futura (visita programada). Devuelve false si la fila tiene un error (ya anotado).
+     *
+     * @param  array<string, array{establecimiento_id: int, fecha: string, observacion: ?string, fila: int}>  $visitas
+     */
+    private function leerVisita(array $c, array $mapa, int $establecimientoId, string $codigo, int $numero, array &$visitas, array &$errores): bool
+    {
+        $vacia = fn ($v) => trim((string) ($v instanceof DateTimeInterface ? 'x' : $v)) === '';
+        $crudaFecha = isset($mapa['fecha_visita']) ? ($c[$mapa['fecha_visita']] ?? null) : null;
+        $crudaObs = isset($mapa['observacion_visita']) ? trim((string) ($c[$mapa['observacion_visita']] ?? '')) : '';
+        if ($vacia($crudaFecha)) {
+            if ($crudaObs !== '') {
+                $errores[] = "fila {$numero}: {$codigo} trae OBSERVACION VISITA IN SITU pero no la FECHA VISITA IN SITU";
+
+                return false;
+            }
+
+            return true;
+        }
+        $fecha = $this->visitas->fecha($crudaFecha);
+        if ($fecha === null) {
+            $errores[] = "fila {$numero}: FECHA VISITA IN SITU «{$this->texto($crudaFecha)}» no es una fecha válida (use día/mes/año)";
+
+            return false;
+        }
+        try {
+            $obs = $this->visitas->observacionValida($crudaObs);
+        } catch (DomainException $e) {
+            $errores[] = "fila {$numero}: {$e->getMessage()}";
+
+            return false;
+        }
+        $previa = $visitas[$codigo] ?? null;
+        if ($previa !== null && ($previa['fecha'] !== $fecha || $previa['observacion'] !== $obs)) {
+            $errores[] = "fila {$numero}: la visita in situ de {$codigo} no coincide con la de la fila {$previa['fila']}; use los mismos datos en todas las filas del establecimiento";
+
+            return false;
+        }
+        $visitas[$codigo] ??= ['establecimiento_id' => $establecimientoId, 'fecha' => $fecha, 'observacion' => $obs, 'fila' => $numero];
+
+        return true;
+    }
+
     /** @return array<string, array{requerida: int, item: string, descripcion: string, establecimiento: object, parciales: array<int, array{id: int, estado: string, datos: array<string, mixed>}>}> */
     private function indiceDistribucion(Proceso $proceso): array
     {
@@ -513,14 +577,14 @@ class ServicioCargaEntregas
             ->join('proceso_items as i', 'i.id', '=', 'd.proceso_item_id')
             ->join('establecimientos as e', 'e.id', '=', 'l.establecimiento_id')
             ->where('p.proceso_id', $proceso->id)
-            ->select('p.id', 'p.estado', 'p.numero_parcial', 'p.cantidad', 'p.lote', 'p.fecha_entrega', 'p.fecha_vencimiento_lote', 'p.fecha_entrega_real',
+            ->select('e.id as establecimiento_id', 'p.id', 'p.estado', 'p.numero_parcial', 'p.cantidad', 'p.lote', 'p.fecha_entrega', 'p.fecha_vencimiento_lote', 'p.fecha_entrega_real',
                 'l.cantidad_requerida', 'i.cum', 'i.descripcion', 'e.codigo', 'e.entidad', 'e.provincia', 'e.canton', 'e.parroquia', 'e.nivel', 'e.tipologia')
             ->cursor();
         foreach ($filas as $f) {
             $clave = $this->distribucion->normalizarCum((string) $f->cum).'|'.$this->distribucion->normalizarCodigo($f->codigo);
             $indice[$clave] ??= [
                 'requerida' => (int) $f->cantidad_requerida, 'item' => $f->cum, 'descripcion' => $f->descripcion,
-                'establecimiento' => (object) ['entidad' => $f->entidad, 'provincia' => $f->provincia, 'canton' => $f->canton, 'parroquia' => $f->parroquia, 'nivel' => $f->nivel, 'tipologia' => $f->tipologia],
+                'establecimiento' => (object) ['id' => (int) $f->establecimiento_id, 'entidad' => $f->entidad, 'provincia' => $f->provincia, 'canton' => $f->canton, 'parroquia' => $f->parroquia, 'nivel' => $f->nivel, 'tipologia' => $f->tipologia],
                 'parciales' => [],
             ];
             $indice[$clave]['parciales'][(int) $f->numero_parcial] = [
