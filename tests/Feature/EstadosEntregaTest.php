@@ -14,6 +14,7 @@ use App\Services\ServicioEjecucion;
 use App\Services\ServicioEntregas;
 use App\Services\ServicioCargaEntregas;
 use App\Services\ServicioEstadosEntrega;
+use App\Services\ServicioReporteEntregas;
 use DomainException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -469,5 +470,123 @@ class EstadosEntregaTest extends TestCase
         $this->actingAs($this->administrador);
         Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
             ->assertSee('Entregas: 3 En tránsito, 1 Por recibir. Total: 4');
+    }
+
+    // ---- cantidad entregada y reporte (20j) ----
+
+    private function cantidadEntregada(int $id): ?int
+    {
+        $v = DB::table('distribucion_parciales')->where('id', $id)->value('cantidad_entregada');
+
+        return $v === null ? null : (int) $v;
+    }
+
+    public function test_la_cantidad_entregada_se_llena_sola_al_pasar_a_entregado_y_se_limpia_al_volver_atras(): void
+    {
+        $ids = $this->parciales();
+        $cantidad = (int) DB::table('distribucion_parciales')->where('id', $ids[0])->value('cantidad');
+        $this->assertNull($this->cantidadEntregada($ids[0]));
+
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0]], 'EN_TRANSITO', null);
+        $this->assertNull($this->cantidadEntregada($ids[0]));
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0]], 'ENTREGADO', null);
+        $this->assertSame($cantidad, $this->cantidadEntregada($ids[0]));
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0]], 'EN_TRANSITO', null);
+        $this->assertNull($this->cantidadEntregada($ids[0]));
+    }
+
+    public function test_el_administrador_corrige_la_cantidad_entregada_con_observacion_e_historial(): void
+    {
+        $ids = $this->parciales();
+        $cantidad = (int) DB::table('distribucion_parciales')->where('id', $ids[0])->value('cantidad');
+        $requerida = (int) DB::table('distribucion_lineas')->where('id', DB::table('distribucion_parciales')->where('id', $ids[0])->value('linea_id'))->value('cantidad_requerida');
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0]], 'ENTREGADO', null);
+
+        $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $ids[0], $cantidad - 1, 'Faltó una caja en la recepción');
+        $this->assertSame($cantidad - 1, $this->cantidadEntregada($ids[0]));
+        $h = $this->estados->historial($ids[0]);
+        $this->assertSame('Faltó una caja en la recepción', $h[0]->observacion);
+        $this->assertSame(1, DB::table('auditoria')->where('evento', 'distribucion.cantidad_entregada_corregida')->count());
+
+        $casos = [
+            'sin observación' => fn () => $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $ids[0], 1, ''),
+            'más de lo que le corresponde al establecimiento' => fn () => $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $ids[0], $requerida + 1, 'Llegó de más'),
+            'negativa' => fn () => $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $ids[0], -1, 'Dato mal digitado'),
+            'la misma cantidad' => fn () => $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $ids[0], $cantidad - 1, 'Sin cambios'),
+            'otro administrador' => fn () => $this->estados->corregirCantidadEntregada($this->proceso, $this->otroAdministrador, $ids[0], 1, 'No me corresponde'),
+            'entrega aún por recibir' => fn () => $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $ids[1], 1, 'Todavía no llega'),
+        ];
+        foreach ($casos as $nombre => $accion) {
+            try {
+                $accion();
+                $this->fail("Debía rechazar: {$nombre}");
+            } catch (DomainException) {
+                $this->assertSame($cantidad - 1, $this->cantidadEntregada($ids[0]), $nombre);
+            }
+        }
+    }
+
+    public function test_la_entrega_puede_ser_el_total_del_establecimiento_pero_no_mas(): void
+    {
+        $p = DB::table('distribucion_parciales')->orderBy('id')->first();
+        $hermanos = DB::table('distribucion_parciales')->where('linea_id', $p->linea_id)->orderBy('numero_parcial')->get();
+        $this->assertGreaterThan(1, $hermanos->count(), 'la prueba necesita un establecimiento con dos parciales');
+        $requerida = (int) DB::table('distribucion_lineas')->where('id', $p->linea_id)->value('cantidad_requerida');
+        [$uno, $dos] = [(int) $hermanos[0]->id, (int) $hermanos[1]->id];
+
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$uno], 'ENTREGADO', null);
+        // se entregó todo el establecimiento de una vez: más que lo programado en el parcial 1
+        $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $uno, $requerida, 'Se entregó todo junto');
+        $this->assertSame($requerida, $this->cantidadEntregada($uno));
+        $this->assertGreaterThan((int) $hermanos[0]->cantidad, $this->cantidadEntregada($uno));
+
+        // el parcial 2 ya no tiene nada por entregar: pasa a Entregado con 0 y no admite más
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$dos], 'ENTREGADO', null);
+        $this->assertSame(0, $this->cantidadEntregada($dos));
+        $this->expectException(DomainException::class);
+        $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $dos, 1, 'No cabe');
+    }
+
+    public function test_la_base_rechaza_entregar_mas_de_lo_que_le_corresponde_al_establecimiento(): void
+    {
+        $p = DB::table('distribucion_parciales')->orderBy('id')->first();
+        $requerida = (int) DB::table('distribucion_lineas')->where('id', $p->linea_id)->value('cantidad_requerida');
+        $this->expectException(QueryException::class);
+        DB::table('distribucion_parciales')->where('id', $p->id)->update(['estado' => 'CON_NOVEDAD', 'cantidad_entregada' => $requerida + 1]);
+    }
+
+    public function test_el_reporte_cuenta_planificadas_confirmadas_y_realizadas(): void
+    {
+        $ids = $this->parciales();
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0], $ids[1]], 'EN_TRANSITO', null);
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0]], 'ENTREGADO', null);
+        $c0 = (int) DB::table('distribucion_parciales')->where('id', $ids[0])->value('cantidad');
+        $this->estados->corregirCantidadEntregada($this->proceso, $this->administrador, $ids[0], max(0, $c0 - 1), 'Llegó una unidad menos');
+
+        $h = app(ServicioReporteEntregas::class)->hojas($this->proceso->id);
+        $this->assertSame(['Resumen', 'Por ítem', 'Entregas'], array_keys($h));
+        $resumen = array_column($h['Resumen'], 1, 0);
+        $this->assertSame(4, $resumen['Número de entregas planificadas']);
+        $this->assertSame(2, $resumen['Número de entregas confirmadas']);
+        $this->assertSame(1, $resumen['Número de entregas realizadas']);
+        $this->assertSame(max(0, $c0 - 1), $resumen['Cantidad total entregada realizada']);
+        $this->assertSame((int) DB::table('distribucion_parciales')->sum('cantidad'), $resumen['Cantidad total planificada']);
+        $this->assertCount(5, $h['Entregas'], 'encabezado + 4 entregas');
+        $this->assertCount(2, $h['Por ítem'], 'encabezado + 1 ítem');
+        $ruta = app(ServicioReporteEntregas::class)->generar($this->proceso->id);
+        $this->assertFileExists($ruta);
+        @unlink($ruta);
+    }
+
+    public function test_la_pantalla_ofrece_la_cantidad_entregada_y_el_reporte(): void
+    {
+        $ids = $this->parciales();
+        $this->estados->cambiarEstado($this->proceso, $this->administrador, [$ids[0]], 'ENTREGADO', null);
+        $this->actingAs($this->administrador);
+        $t = Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso, 'pageClass' => ViewProceso::class]);
+        $t->assertTableActionVisible('cantidad_entregada', $ids[0])->assertTableActionHidden('cantidad_entregada', $ids[1])
+            ->callTableAction('cantidad_entregada', $ids[0], ['cantidad_entregada' => 0, 'observacion' => 'No llegó nada'])
+            ->assertHasNoTableActionErrors();
+        $this->assertSame(0, $this->cantidadEntregada($ids[0]));
     }
 }

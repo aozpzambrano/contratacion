@@ -15,7 +15,7 @@ class DistribucionParcial extends Model
     protected function casts(): array
     {
         return [
-            'estado_actualizado_at' => 'datetime', 'cantidad' => 'integer', 'numero_parcial' => 'integer',
+            'estado_actualizado_at' => 'datetime', 'cantidad' => 'integer', 'cantidad_entregada' => 'integer', 'numero_parcial' => 'integer',
             'fecha_entrega' => 'date', 'fecha_vencimiento_lote' => 'date', 'fecha_entrega_real' => 'date',
         ];
     }

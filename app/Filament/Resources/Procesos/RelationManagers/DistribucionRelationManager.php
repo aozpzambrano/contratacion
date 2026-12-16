@@ -45,7 +45,7 @@ class DistribucionRelationManager extends RelationManager
             ->emptyStateHeading('El proceso no tiene ítems')
             ->columns([
                 TextColumn::make('numero_linea')->label('Línea'),
-                TextColumn::make('cum')->label('CUM'),
+                TextColumn::make('cum')->label('CUM/CUDIM'),
                 TextColumn::make('descripcion')->label('Ítem')->wrap()->limit(80),
                 TextColumn::make('cantidad')->label('Cantidad del ítem')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
                 TextColumn::make('estado_distribucion')->label('Distribución')->badge()

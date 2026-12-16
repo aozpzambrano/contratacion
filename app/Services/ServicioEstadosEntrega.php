@@ -256,6 +256,53 @@ class ServicioEstadosEntrega
         });
     }
 
+    /**
+     * El Administrador registra cuantas unidades se recibieron realmente en una entrega ya «Entregado» (o «Liberado»).
+     * Por defecto la base la deja igual a la cantidad programada; se corrige cuando llego menos o mas (hasta el total del establecimiento). Exige observacion.
+     */
+    public function corregirCantidadEntregada(Proceso $proceso, User $usuario, int $parcialId, int $cantidad, ?string $observacion): void
+    {
+        if (! $this->puedeGestionar($proceso, $usuario)) {
+            throw new DomainException('Solo el Administrador de Contrato asignado puede registrar la cantidad entregada.');
+        }
+        $observacion = trim((string) preg_replace('/\s+/u', ' ', (string) $observacion));
+        if (mb_strlen($observacion) < 5) {
+            throw new DomainException('Registre la observación de lo ocurrido (al menos 5 caracteres).');
+        }
+
+        DB::transaction(function () use ($proceso, $usuario, $parcialId, $cantidad, $observacion) {
+            $fila = DB::table('distribucion_parciales')->where('id', $parcialId)->where('proceso_id', $proceso->id)->lockForUpdate()->first();
+            if ($fila === null) {
+                throw new DomainException('La entrega no pertenece a este proceso.');
+            }
+            if (! in_array($fila->estado, ['ENTREGADO', 'LIBERADO', 'CON_NOVEDAD'], true)) {
+                throw new DomainException('La cantidad entregada solo se registra en entregas «Entregado» o «Con novedad».');
+            }
+            // puede superar la cantidad programada de este parcial (p. ej. se entregó todo de una vez), pero lo entregado en todos los
+            // parciales del establecimiento no puede superar la cantidad que le corresponde
+            $requerida = (int) DB::table('distribucion_lineas')->where('id', $fila->linea_id)->value('cantidad_requerida');
+            $otros = (int) DB::table('distribucion_parciales')->where('linea_id', $fila->linea_id)->where('id', '!=', $fila->id)->sum('cantidad_entregada');
+            $maximo = $requerida - $otros;
+            if ($cantidad < 0 || $cantidad > $maximo) {
+                throw new DomainException("La cantidad entregada debe estar entre 0 y {$maximo}: lo que queda por entregar al establecimiento (le corresponden {$requerida} y ya se registraron {$otros} en sus otros parciales).");
+            }
+            if ($fila->cantidad_entregada !== null && (int) $fila->cantidad_entregada === $cantidad) {
+                throw new DomainException('La entrega ya tiene esa cantidad entregada.');
+            }
+            DB::table('distribucion_estados_historial')->insert([
+                'proceso_id' => $proceso->id, 'parcial_id' => $fila->id,
+                'estado_anterior' => $fila->estado, 'estado_nuevo' => $fila->estado,
+                'observacion' => $observacion, 'user_id' => $usuario->id,
+                'datos' => json_encode(['origen' => 'correccion_cantidad_entregada', 'anterior' => ['cantidad_entregada' => $fila->cantidad_entregada], 'nuevo' => ['cantidad_entregada' => $cantidad]]),
+            ]);
+            DB::table('distribucion_parciales')->where('id', $fila->id)->update(['cantidad_entregada' => $cantidad, 'estado_actualizado_at' => now()]);
+            DB::table('auditoria')->insert([
+                'user_id' => $usuario->id, 'evento' => 'distribucion.cantidad_entregada_corregida', 'entidad' => 'procesos', 'entidad_id' => $proceso->id,
+                'valores_nuevos' => json_encode(['parcial_id' => $fila->id, 'cantidad_entregada' => $cantidad, 'observacion' => $observacion]),
+            ]);
+        });
+    }
+
     /** Estados que el Administrador puede aplicar a mano en forma masiva; los demas se calculan o vienen del Excel. */
     public const ESTADOS_MASIVOS = ['LIBERADO', 'CON_NOVEDAD'];
 

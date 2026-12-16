@@ -75,7 +75,7 @@ class ProcesoForm
                         ->addActionLabel('Agregar ítem')
                         ->schema([
                             TextInput::make('cum')
-                                ->label('CUM')
+                                ->label('CUM/CUDIM')
                                 ->required()
                                 ->maxLength(30),
                             TextInput::make('cantidad')

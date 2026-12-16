@@ -542,4 +542,129 @@ class DashboardTest extends TestCase
         $this->assertSame(['todos', 'en_administracion', 'finalizados'], array_keys(Livewire::test(ListProcesos::class)->instance()->getTabs()));
         Livewire::withQueryParams(['tab' => 'en_administracion'])->test(ListProcesos::class)->assertCanSeeTableRecords([$mio]);
     }
+
+    // ---- tableros Precontractual y Contractual (20k) ----
+
+    public function test_el_tablero_precontractual_lista_procesos_con_orden_y_sus_cifras(): void
+    {
+        $this->conOrden('Proceso uno', 'OC-1', '2026-03-10');
+        $this->conOrden('Proceso dos', 'OC-2', '2026-04-10', 'CERRADO_SOCE');
+        $this->proceso($this->unidad, 'Sin orden de compra');
+
+        $c = app(\App\Services\ServicioTableroFase::class)->cifras($this->gerente, 'precontractual', []);
+        $this->assertSame(2, $c['procesos']);
+        $this->assertSame(4, $c['items']);
+
+        $this->actingAs($this->gerente);
+        $this->get(\App\Filament\Pages\TableroPrecontractual::getUrl())->assertOk()->assertSee('Tablero Precontractual');
+        Livewire::test(\App\Filament\Pages\TableroPrecontractual::class)->assertOk()->assertSee('OC-1')->assertSee('OC-2')->assertDontSee('Sin orden de compra')
+            ->set('texto', 'OC-2')->assertSee('OC-2')->assertDontSee('OC-1')
+            ->call('limpiar')->assertSee('OC-1');
+
+        $this->actingAs($this->analista);
+        $this->get(\App\Filament\Pages\TableroPrecontractual::getUrl())->assertForbidden();
+        $this->get(\App\Filament\Pages\TableroContractual::getUrl())->assertForbidden();
+    }
+
+    public function test_el_tablero_contractual_separa_en_ejecucion_y_finalizados_y_muestra_las_entregas(): void
+    {
+        $ejecucion = $this->conOrden('En ejecucion', 'OC-E', '2026-03-10');
+        $final = $this->conOrden('Finalizado', 'OC-F', '2026-03-11', 'CERRADO_SOCE');
+        $s = app(\App\Services\ServicioTableroFase::class);
+
+        $this->assertSame(2, $s->cifras($this->gerente, 'contractual', ['modo' => 'orden'])['procesos']);
+        $this->assertSame([$ejecucion->id], $s->procesos($this->gerente, 'contractual', ['modo' => 'ejecucion'])->pluck('id')->all());
+        $this->assertSame([$final->id], $s->procesos($this->gerente, 'contractual', ['modo' => 'finalizados'])->pluck('id')->all());
+        $this->assertSame(2, $s->cifras($this->gerente, 'contractual', ['modo' => 'orden'])['proveedores']);
+        $this->assertEquals(2 * (10 * 2.5 + 4 * 10), $s->cifras($this->gerente, 'contractual', ['modo' => 'orden'])['monto']);
+
+        // plan de entregas y avance del proceso en ejecucion
+        $oc = (int) DB::table('ordenes_compra')->where('proceso_id', $ejecucion->id)->value('id');
+        foreach ([[1, 80], [2, 20]] as [$n, $pct]) {
+            DB::table('entregas')->insert(['proceso_id' => $ejecucion->id, 'orden_compra_id' => $oc, 'numero_entrega' => $n, 'porcentaje' => $pct, 'fecha_maxima' => '2026-12-30']);
+        }
+        $fila = $s->procesos($this->gerente, 'contractual', ['modo' => 'ejecucion'])->first();
+        $this->assertSame(2, (int) $fila->plan_entregas);
+        $this->assertStringContainsString('1: 80 %', $fila->plan_porcentajes);
+        $this->assertSame(0, (int) $fila->entregas_total);
+
+        $this->actingAs($this->gerente);
+        Livewire::test(\App\Filament\Pages\TableroContractual::class)->assertOk()->assertSee('Con orden de compra')->assertSee('En ejecución')->assertSee('Finalizados')
+            ->call('cambiarModo', 'finalizados')->assertSee('OC-F')->assertDontSee('OC-E')
+            ->call('cambiarModo', 'ejecucion')->assertSee('OC-E')->assertSee('Adm. Contrato')->assertSee('1: 80 %');
+    }
+
+    // ---- botones nuevos y exportaciones (20l) ----
+
+    public function test_compras_estrategicas_tiene_en_ejecucion_y_finalizados(): void
+    {
+        $this->conOrden('Proceso ejecucion', 'OC-E', '2026-03-10');
+        $this->conOrden('Proceso finalizado', 'OC-F', '2026-03-11', 'CERRADO_SOCE');
+        $s = app(ServicioGerente::class);
+
+        $this->assertSame(2, $s->cifras($this->gerente, ['modo' => 'orden'])['procesos']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'ejecucion'])['procesos']);
+        $this->assertSame(1, $s->cifras($this->gerente, ['modo' => 'finalizados'])['procesos']);
+
+        $this->actingAs($this->gerente);
+        Livewire::test(VistaGerente::class)->assertSee('En ejecución')->assertSee('Finalizados')
+            ->call('cambiarModo', 'ejecucion')->assertSet('modo', 'ejecucion')->assertSee('OC-E')->assertDontSee('OC-F')
+            ->call('cambiarModo', 'finalizados')->assertSee('OC-F')->assertDontSee('OC-E')
+            ->callAction('exportar')->assertFileDownloaded();
+        $this->assertCount(3, $s->filasExportacion($this->gerente, ['modo' => 'ejecucion']), 'encabezado + 2 ítems del proceso en ejecución');
+    }
+
+    public function test_el_precontractual_tiene_en_tramite_y_devueltos_sin_orden(): void
+    {
+        $this->conOrden('Con orden', 'OC-77', '2026-03-10');
+        $this->enEstado('Objeto en tramite', 'EN_COMISION');
+        $this->enEstado('Objeto devuelto', 'CIERRE');
+        $this->actingAs($this->gerente);
+
+        Livewire::test(\App\Filament\Pages\TableroPrecontractual::class)
+            ->assertSee('En trámite')->assertSee('Devueltos')->assertSee('OC-77')
+            ->call('cambiarModo', 'tramite')->assertSee('Objeto en tramite')->assertDontSee('OC-77')->assertDontSee('Objeto devuelto')
+            ->call('cambiarModo', 'devueltos')->assertSee('Objeto devuelto')->assertDontSee('Objeto en tramite')
+            ->callAction('exportar')->assertFileDownloaded();
+    }
+
+    public function test_el_contractual_muestra_multas_y_tramite_de_pago(): void
+    {
+        $p = $this->conOrden('Con seguimiento', 'OC-S', '2026-03-10');
+        DB::table('ordenes_compra')->where('proceso_id', $p->id)->update([
+            'multas_estado' => 'EN_ANALISIS', 'multas_observacion' => 'Retraso en la primera entrega',
+            'tramite_pago_estado' => 'EN_TRAMITE', 'tramite_pago_observacion' => 'Factura enviada a financiero',
+        ]);
+        $fila = app(\App\Services\ServicioTableroFase::class)->procesos($this->gerente, 'contractual', ['modo' => 'orden'])->first();
+        $this->assertSame('En análisis', $fila->multas);
+        $this->assertSame('En trámite', $fila->tramite_pago);
+
+        $this->actingAs($this->gerente);
+        Livewire::test(\App\Filament\Pages\TableroContractual::class)->assertSee('Multas')->assertSee('En análisis')->assertSee('Trámite de pago');
+    }
+
+    public function test_los_tableros_de_fase_exportan_csv_y_excel(): void
+    {
+        $this->conOrden('Proceso exportado', 'OC-9', '2026-03-10');
+        $s = app(\App\Services\ServicioTableroFase::class);
+
+        foreach (['precontractual', 'contractual'] as $fase) {
+            $filas = $s->filasExportacion($this->gerente, $fase, ['modo' => 'orden']);
+            $this->assertCount(3, $filas, "{$fase}: encabezado + 2 ítems");
+            $this->assertCount(count($filas[0]), $filas[1]);
+            $this->assertSame('OC-9', $filas[1][5]);
+        }
+        $this->assertContains('Multas', $s->filasExportacion($this->gerente, 'contractual', [])[0]);
+
+        $this->actingAs($this->gerente);
+        foreach ([\App\Filament\Pages\TableroPrecontractual::class, \App\Filament\Pages\TableroContractual::class] as $pagina) {
+            Livewire::test($pagina)->callAction('exportar')->assertFileDownloaded();
+            Livewire::test($pagina)->callAction('exportarExcel')->assertFileDownloaded();
+        }
+        $ruta = $s->generarExcel($s->filasExportacion($this->gerente, 'contractual', []), 'Tablero');
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($ruta));
+        $zip->close();
+        @unlink($ruta);
+    }
 }

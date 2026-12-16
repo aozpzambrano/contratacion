@@ -5,6 +5,7 @@ namespace App\Filament\Resources\Procesos\RelationManagers;
 use App\Models\DistribucionParcial;
 use App\Services\ServicioCargaEntregas;
 use App\Services\ServicioDocumento;
+use App\Services\ServicioReporteEntregas;
 use App\Services\ServicioEstadosEntrega;
 use DomainException;
 use Filament\Actions\Action;
@@ -14,6 +15,7 @@ use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Schemas\Components\Utilities\Get;
@@ -188,6 +190,49 @@ class EstadosEntregaRelationManager extends RelationManager
             ->action(fn (DistribucionParcial $record, array $data) => $this->corregirFecha([(int) $record->id], $data));
     }
 
+    private function accionCantidadEntregada(): Action
+    {
+        return Action::make('cantidad_entregada')
+            ->label('Cantidad entregada')
+            ->icon('heroicon-o-calculator')
+            ->color('warning')
+            ->visible(fn (DistribucionParcial $record) => in_array($record->estado, ['ENTREGADO', 'LIBERADO', 'CON_NOVEDAD'], true) && $this->puedeGestionar())
+            ->modalHeading('Registrar la cantidad realmente entregada')
+            ->modalDescription(fn (DistribucionParcial $record) => 'Por defecto se da por entregada la cantidad programada ('.number_format($record->cantidad, 0, ',', '.').'). Si llegó otra cantidad (menos, o más si se entregó el total del establecimiento de una vez), indique cuánto y qué ocurrió. Entre todos sus parciales no puede superar lo que le corresponde al establecimiento.')
+            ->fillForm(fn (DistribucionParcial $record) => ['cantidad_entregada' => $record->cantidad_entregada ?? $record->cantidad])
+            ->schema([
+                TextInput::make('cantidad_entregada')->label('Cantidad entregada')->numeric()->integer()->minValue(0)->required(),
+                Textarea::make('observacion')->label('Observación (qué ocurrió)')->required()->minLength(5)->maxLength(2000)->rows(3),
+            ])
+            ->action(function (DistribucionParcial $record, array $data) {
+                try {
+                    app(ServicioEstadosEntrega::class)->corregirCantidadEntregada(
+                        $this->getOwnerRecord(), auth()->user(), (int) $record->id, (int) $data['cantidad_entregada'], (string) ($data['observacion'] ?? ''),
+                    );
+                } catch (DomainException $e) {
+                    Notification::make()->title('No se registró la cantidad entregada')->body($e->getMessage())->danger()->persistent()->send();
+
+                    return;
+                }
+                Notification::make()->title('Cantidad entregada registrada')->success()->send();
+            });
+    }
+
+    private function accionReporte(): Action
+    {
+        return Action::make('reporte_entregas')
+            ->label('Descargar reporte (Excel)')
+            ->icon('heroicon-o-arrow-down-tray')
+            ->color('gray')
+            ->action(function () {
+                $ruta = app(ServicioReporteEntregas::class)->generar((int) $this->getOwnerRecord()->getKey());
+
+                return response()->download($ruta, 'reporte_entregas_'.($this->getOwnerRecord()->codigo ?? $this->getOwnerRecord()->getKey()).'.xlsx', [
+                    'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                ])->deleteFileAfterSend(true);
+            });
+    }
+
     private function accionCorregirFechaMasiva(): BulkAction
     {
         return BulkAction::make('corregir_fecha_real_masiva')
@@ -247,12 +292,13 @@ class EstadosEntregaRelationManager extends RelationManager
             ->defaultPaginationPageOption(50)
             ->emptyStateHeading('La distribución todavía no tiene entregas')
             ->columns([
-                TextColumn::make('linea.distribucion.item.cum')->label('CUM')->searchable(),
+                TextColumn::make('linea.distribucion.item.cum')->label('CUM/CUDIM')->searchable(),
                 TextColumn::make('linea.establecimiento.codigo')->label('Código')->searchable(),
                 TextColumn::make('linea.establecimiento.entidad')->label('Establecimiento')->wrap()->limit(60)->searchable(),
                 TextColumn::make('linea.establecimiento.provincia')->label('Provincia'),
                 TextColumn::make('numero_parcial')->label('Parcial')->sortable(),
                 TextColumn::make('cantidad')->label('Cantidad')->numeric(thousandsSeparator: '.', decimalSeparator: ',')->sortable(),
+                TextColumn::make('cantidad_entregada')->label('Cant. entregada')->numeric(thousandsSeparator: '.', decimalSeparator: ',')->placeholder('-')->sortable(),
                 TextColumn::make('estado')->label('Estado')->badge()->sortable()
                     ->formatStateUsing(fn (string $state) => ServicioEstadosEntrega::ESTADOS[$state] ?? $state)
                     ->color(fn (string $state) => ServicioEstadosEntrega::COLORES[$state] ?? 'gray'),
@@ -265,6 +311,7 @@ class EstadosEntregaRelationManager extends RelationManager
                 TextColumn::make('estado_actualizado_at')->label('Actualizado')->dateTime('d/m/Y H:i')->placeholder('-')->toggleable(isToggledHiddenByDefault: true),
             ])
             ->headerActions([
+                $this->accionReporte(),
                 ...$this->accionesDeCarga(),
             ])
             ->filters([
@@ -292,6 +339,7 @@ class EstadosEntregaRelationManager extends RelationManager
             ])
             ->recordActions([
                 $this->accionCorregirFecha(),
+                $this->accionCantidadEntregada(),
                 Action::make('historial')
                     ->label('Historial')
                     ->icon('heroicon-o-clock')

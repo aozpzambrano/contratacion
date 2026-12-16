@@ -135,7 +135,7 @@ class ProcesoInfolist
                             ->columns(2)
                             ->schema([
                                 TextEntry::make('numero_linea')->label('Línea'),
-                                TextEntry::make('cum')->label('CUM'),
+                                TextEntry::make('cum')->label('CUM/CUDIM'),
                                 TextEntry::make('cantidad')->label('Cantidad')->numeric(),
                                 TextEntry::make('descripcion')->label('Descripción'),
                             ]),

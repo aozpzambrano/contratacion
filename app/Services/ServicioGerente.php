@@ -31,6 +31,10 @@ class ServicioGerente
             ->whereNull('p.deleted_at')
             ->whereIn('p.id', Proceso::query()->visiblesPara($usuario)->select('procesos.id'));
 
+        $estadosDelModo = self::ESTADOS_POR_MODO[$this->modo($filtros)] ?? null;
+        if ($estadosDelModo !== null) {
+            $consulta->whereIn('e.codigo', $estadosDelModo);
+        }
         if (! empty($filtros['tipo'])) {
             $consulta->where('p.tipo_proceso_id', (int) $filtros['tipo']);
         }
@@ -179,6 +183,8 @@ class ServicioGerente
 
         if ($modo === 'devueltos') {
             $consulta->whereIn('codigo', self::ESTADOS_DEVUELTOS);
+        } elseif (isset(self::ESTADOS_POR_MODO[$modo])) {
+            $consulta->whereIn('codigo', self::ESTADOS_POR_MODO[$modo]);
         } elseif ($modo === 'tramite') {
             $consulta->whereNotIn('codigo', array_merge(['INICIO'], self::ESTADOS_DEVUELTOS))->where('orden', '<=', $generacionOc);
         } else {
@@ -207,18 +213,24 @@ class ServicioGerente
     /** Estados de un proceso devuelto (vuelve a la unidad requirente o se cierra sin orden de compra). */
     public const ESTADOS_DEVUELTOS = ['PARA_REAPERTURA', 'PARA_REPUBLICAR', 'CIERRE'];
 
-    /** Modo de la vista: 'orden' (con orden de compra, por defecto), 'tramite' (en curso, sin orden) o 'devueltos'. */
-    private function modo(array $filtros): string
+    /** Estados de los modos con orden de compra que restringen por estado (el modo «orden» las incluye todas). */
+    public const ESTADOS_POR_MODO = [
+        'ejecucion' => ['ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE'],
+        'finalizados' => ['CERRADO_SOCE', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'],
+    ];
+
+    /** Modo de la vista: 'orden' (con orden de compra, por defecto), 'ejecucion', 'finalizados' (ambos con orden), 'tramite' (en curso, sin orden) o 'devueltos'. */
+    public function modo(array $filtros): string
     {
         $modo = $filtros['modo'] ?? 'orden';
 
-        return in_array($modo, ['tramite', 'devueltos'], true) ? $modo : 'orden';
+        return in_array($modo, ['tramite', 'devueltos', 'ejecucion', 'finalizados'], true) ? $modo : 'orden';
     }
 
     /** true en los modos que no tienen orden de compra: 'tramite' y 'devueltos'. */
     private function enTramite(array $filtros): bool
     {
-        return $this->modo($filtros) !== 'orden';
+        return in_array($this->modo($filtros), ['tramite', 'devueltos'], true);
     }
 
     private function esDevueltos(array $filtros): bool

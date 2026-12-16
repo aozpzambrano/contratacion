@@ -55,7 +55,7 @@ class VistaGerente extends Page
 
     public function cambiarModo(string $modo): void
     {
-        $this->modo = in_array($modo, ['tramite', 'devueltos'], true) ? $modo : 'orden';
+        $this->modo = in_array($modo, ['tramite', 'devueltos', 'ejecucion', 'finalizados'], true) ? $modo : 'orden';
         $this->reset('proveedor', 'anio', 'estado');   // el filtro de estado depende del botón elegido
         $this->resetPage();
     }
@@ -80,7 +80,7 @@ class VistaGerente extends Page
                 ->action(function () {
                     $ids = app(ServicioGerente::class)->idsProcesos(auth()->user(), $this->filtros());
                     $ruta = app(ServicioReporteExcel::class)->generar($ids);
-                    $nombre = (['tramite' => 'reporte_en_tramite_', 'devueltos' => 'reporte_devueltos_'][$this->modo] ?? 'reporte_ordenes_de_compra_').now()->format('Ymd_His').'.xlsx';
+                    $nombre = (['tramite' => 'reporte_en_tramite_', 'devueltos' => 'reporte_devueltos_', 'ejecucion' => 'reporte_en_ejecucion_', 'finalizados' => 'reporte_finalizados_'][$this->modo] ?? 'reporte_ordenes_de_compra_').now()->format('Ymd_His').'.xlsx';
 
                     return response()->download($ruta, $nombre, [
                         'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -99,7 +99,7 @@ class VistaGerente extends Page
                             fputcsv($salida, $fila, ';');
                         }
                         fclose($salida);
-                    }, (['tramite' => 'procesos_en_tramite_', 'devueltos' => 'procesos_devueltos_'][$this->modo] ?? 'ordenes_de_compra_').now()->format('Ymd_His').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+                    }, (['tramite' => 'procesos_en_tramite_', 'devueltos' => 'procesos_devueltos_', 'ejecucion' => 'procesos_en_ejecucion_', 'finalizados' => 'procesos_finalizados_'][$this->modo] ?? 'ordenes_de_compra_').now()->format('Ymd_His').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
                 }),
         ];
     }

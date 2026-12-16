@@ -882,6 +882,9 @@ CREATE TABLE distribucion_parciales (
     valor_total            numeric(16,2) CHECK (valor_total IS NULL OR valor_total >= 0),
     fecha_despacho         date,
     hora_entrega           time,
+    -- unidades realmente recibidas; se llena sola al pasar a Entregado/Liberado y el Administrador la corrige (tope: la cantidad del establecimiento)
+    cantidad_entregada     bigint,
+    CONSTRAINT distribucion_parciales_cantidad_entregada_ck CHECK (cantidad_entregada IS NULL OR cantidad_entregada >= 0),
     UNIQUE (linea_id, numero_parcial)
 );
 CREATE INDEX distribucion_parciales_proceso_idx ON distribucion_parciales (proceso_id, estado);
@@ -913,6 +916,36 @@ CREATE TABLE cierres_contrato (
     updated_at            timestamptz NOT NULL DEFAULT now(),
     CHECK (NOT solicita_pago OR (fecha_solicitud_pago IS NOT NULL AND numero_memorando_pago IS NOT NULL))
 );
+
+-- La cantidad entregada de una entrega puede superar la programada en ese parcial (el Administrador confirma lo realmente
+-- recibido, p. ej. el total del establecimiento en una sola entrega), pero lo entregado de todos los parciales de un
+-- establecimiento no puede superar la cantidad requerida de ese establecimiento.
+CREATE FUNCTION fijar_cantidad_entregada() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    v_requerida bigint;
+    v_otros     bigint;
+BEGIN
+    SELECT cantidad_requerida INTO v_requerida FROM distribucion_lineas WHERE id = NEW.linea_id;
+    SELECT COALESCE(sum(cantidad_entregada), 0) INTO v_otros
+      FROM distribucion_parciales WHERE linea_id = NEW.linea_id AND id IS DISTINCT FROM NEW.id;
+
+    IF NEW.estado IN ('ENTREGADO','LIBERADO') THEN
+        IF NEW.cantidad_entregada IS NULL THEN
+            NEW.cantidad_entregada := GREATEST(0, LEAST(NEW.cantidad, v_requerida - v_otros));
+        END IF;
+    ELSIF NEW.estado IN ('POR_RECIBIR','EN_TRANSITO','RECHAZADO') THEN
+        NEW.cantidad_entregada := NULL;   -- «Con novedad» conserva lo que ya se hubiera registrado
+    END IF;
+
+    IF NEW.cantidad_entregada IS NOT NULL AND NEW.cantidad_entregada > v_requerida - v_otros THEN
+        RAISE EXCEPTION 'La cantidad entregada (%) supera lo que queda por entregar al establecimiento (%)', NEW.cantidad_entregada, v_requerida - v_otros
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER distribucion_parciales_cantidad_entregada BEFORE INSERT OR UPDATE OF estado, cantidad, cantidad_entregada ON distribucion_parciales
+    FOR EACH ROW EXECUTE FUNCTION fijar_cantidad_entregada();
 
 CREATE FUNCTION fijar_proceso_parcial() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
