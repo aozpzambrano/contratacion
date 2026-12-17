@@ -27,6 +27,9 @@ trait UsaTableroFase
 
     public int $porPagina = 10;
 
+    /** @var array<int, int> procesos de la Matriz de seguimiento con el detalle por establecimiento desplegado */
+    public array $abiertos = [];
+
     public static function canAccess(): bool
     {
         return app(ServicioTableroFase::class)->puedeVer(auth()->user());
@@ -40,8 +43,16 @@ trait UsaTableroFase
     public function cambiarModo(string $modo): void
     {
         $this->modo = ServicioTableroFase::modoValido($modo, static::FASE);
-        $this->reset('estado', 'anio');   // los estados que se ofrecen dependen del boton elegido
+        $this->reset('estado', 'anio', 'abiertos');   // los estados que se ofrecen dependen del boton elegido
         $this->resetPage();
+    }
+
+    /** Despliega o recoge el detalle por establecimiento de un contrato de la matriz. */
+    public function alternar(int $procesoId): void
+    {
+        $this->abiertos = in_array($procesoId, $this->abiertos, true)
+            ? array_values(array_diff($this->abiertos, [$procesoId]))
+            : [...$this->abiertos, $procesoId];
     }
 
     public function limpiar(): void
@@ -61,7 +72,9 @@ trait UsaTableroFase
             $filas = app(ServicioTableroFase::class)->filasExportacion(auth()->user(), static::FASE, $this->filtros());
             $nombre = 'tablero_'.static::FASE.'_'.$this->modo.'_'.now()->format('Ymd_His');
             if ($formato === 'xlsx') {
-                $ruta = app(ServicioTableroFase::class)->generarExcel($filas, 'Tablero '.static::FASE);
+                $ruta = ServicioTableroFase::esMatriz(static::FASE, $this->modo)
+                    ? app(ServicioTableroFase::class)->generarExcelMatriz(auth()->user(), $this->filtros())
+                    : app(ServicioTableroFase::class)->generarExcel($filas, 'Tablero '.static::FASE);
 
                 return response()->download($ruta, $nombre.'.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend(true);
             }
@@ -87,12 +100,25 @@ trait UsaTableroFase
         $servicio = app(ServicioTableroFase::class);
         $usuario = auth()->user();
 
+        $procesos = $servicio->procesos($usuario, static::FASE, $this->filtros(), in_array($this->porPagina, [10, 25], true) ? $this->porPagina : 10);
+        $matriz = ServicioTableroFase::esMatriz(static::FASE, $this->modo);
+        $detalles = [];
+        if ($matriz) {
+            foreach ($procesos as $p) {
+                if (in_array((int) $p->id, $this->abiertos, true)) {
+                    $detalles[(int) $p->id] = $servicio->detalleEstablecimientos($usuario, (int) $p->id);
+                }
+            }
+        }
+
         return [
+            'matriz' => $matriz,
+            'detalles' => $detalles,
             'fase' => static::FASE,
             'modo' => $this->modo,
             'modos' => ServicioTableroFase::modos(static::FASE),
             'sinOrden' => ServicioTableroFase::sinOrden(static::FASE, $this->modo),
-            'procesos' => $servicio->procesos($usuario, static::FASE, $this->filtros(), in_array($this->porPagina, [10, 25], true) ? $this->porPagina : 10),
+            'procesos' => $procesos,
             'cifras' => $servicio->cifras($usuario, static::FASE, $this->filtros()),
             'opciones' => $servicio->opciones($usuario, static::FASE, $this->modo),
         ];

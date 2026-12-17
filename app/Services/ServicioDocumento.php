@@ -119,7 +119,7 @@ class ServicioDocumento
         if ($this->esCargaDatos($usuario)) {
             return $usuario->activo && $usuario->tienePermiso('documentos.anular')
                 && $this->puedeVerProceso($documento->proceso, $usuario)
-                && in_array($documento->estadoDocumento?->codigo, self::ESTADOS_ANULABLES, true);
+                && in_array($documento->estadoDocumento?->codigo, [...self::ESTADOS_ANULABLES, 'LEGALIZADO'], true);
         }
 
         return $usuario->activo && $usuario->tienePermiso('documentos.anular')
@@ -146,7 +146,9 @@ class ServicioDocumento
             throw new DomainException('Indique el motivo para eliminar el documento.');
         }
 
-        DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$documento->id, 'anular', $usuario->id, trim($motivo)]);
+        // el Administrador de datos anula tambien los documentos legalizados (los suyos nacen legalizados)
+        $codigo = $documento->estadoDocumento?->codigo === 'LEGALIZADO' && $this->esCargaDatos($usuario) ? 'anular_datos' : 'anular';
+        DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$documento->id, $codigo, $usuario->id, trim($motivo)]);
     }
 
     /** El usuario es el analista de Compras asignado al proceso (vigente). */
@@ -452,6 +454,11 @@ class ServicioDocumento
                     ]),
                 ]);
 
+                // lo que sube el Administrador de datos se considera legalizado: su archivo es el PDF legalizado de esta version
+                if ($this->esCargaDatos($usuario)) {
+                    $this->legalizarPorCargaDatos($documento, $version, $archivo, $usuario);
+                }
+
                 return $documento->fresh(['estadoDocumento', 'versionActual.archivo', 'tipoDocumento']);
             });
         } catch (Throwable $e) {
@@ -459,6 +466,25 @@ class ServicioDocumento
             $disco->delete(array_filter([$rutaTemporal, $rutaFinal]));
             throw $e;
         }
+    }
+
+    /**
+     * El documento (nuevo o con version nueva) cargado por el Administrador de datos queda LEGALIZADO y el archivo cargado
+     * se registra como su legalizacion (asi «Descargar legalizado» y el expediente usan ese archivo).
+     */
+    private function legalizarPorCargaDatos(Documento $documento, DocumentoVersion $version, Archivo $archivo, User $usuario): void
+    {
+        $estado = (string) DB::table('estados_documento')
+            ->where('id', DB::table('documentos')->where('id', $documento->id)->value('estado_documento_id'))->value('codigo');
+        if (! in_array($estado, ['LEGALIZADO', 'ANULADO'], true)) {
+            DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$documento->id, 'legalizar_datos', $usuario->id, 'Documento cargado por el Administrador de datos']);
+        }
+        DB::table('legalizaciones')->insert([
+            'documento_version_id' => $version->id,
+            'user_id' => $usuario->id,
+            'archivo_id' => $archivo->id,
+            'observacion' => 'Documento cargado por el Administrador de datos',
+        ]);
     }
 
     /**

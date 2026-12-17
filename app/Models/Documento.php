@@ -52,11 +52,19 @@ class Documento extends Model
         return $this->belongsTo(User::class, 'creado_por');
     }
 
-    /** Ultima legalizacion (PDF firmado) del documento; la anterior queda como respaldo. */
+    /**
+     * Ultima legalizacion (PDF firmado) de la version VIGENTE del documento; la anterior queda como respaldo.
+     * Si despues de legalizar se cargo una version nueva (p. ej. una correccion del Administrador de datos), el PDF legalizado
+     * de la version anterior ya no corresponde al documento y no se usa.
+     */
     public function legalizacionVigente(): ?Legalizacion
     {
+        if ($this->version_actual_id === null) {
+            return null;
+        }
+
         return Legalizacion::query()
-            ->whereIn('documento_version_id', DocumentoVersion::query()->where('documento_id', $this->id)->select('id'))
+            ->where('documento_version_id', $this->version_actual_id)
             ->whereNotNull('archivo_id')
             ->orderByDesc('id')
             ->first();

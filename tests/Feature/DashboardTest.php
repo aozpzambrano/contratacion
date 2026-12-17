@@ -670,4 +670,86 @@ class DashboardTest extends TestCase
         $zip->close();
         @unlink($ruta);
     }
+    // ---- Matriz de seguimiento (entrega 25) ----
+
+    public function test_la_matriz_de_seguimiento_es_un_boton_mas_y_no_reemplaza_a_los_otros(): void
+    {
+        $e = $this->conOrden('En ejecucion', 'OC-E', '2026-03-10');
+        $this->conOrden('Finalizado', 'OC-F', '2026-03-11', 'CERRADO_SOCE');
+        $s = app(\App\Services\ServicioTableroFase::class);
+
+        $this->assertSame(['orden', 'ejecucion', 'finalizados', 'matriz'], array_keys(\App\Services\ServicioTableroFase::modos('contractual')));
+        $this->assertSame(['orden', 'tramite', 'devueltos'], array_keys(\App\Services\ServicioTableroFase::modos('precontractual')));
+        $this->assertSame(2, $s->procesos($this->gerente, 'contractual', ['modo' => 'matriz'])->total());
+        $this->assertSame([$e->id], $s->procesos($this->gerente, 'contractual', ['modo' => 'ejecucion'])->pluck('id')->all());
+
+        $this->actingAs($this->gerente);
+        Livewire::test(\App\Filament\Pages\TableroContractual::class)->assertSee('Matriz de seguimiento')
+            ->call('cambiarModo', 'matriz')->assertSee('OC-E')->assertSee('OC-F')->assertSee('Expediente completo')->assertSee('Cierre SOCE')
+            ->assertSee('Cerrado en SOCE')->assertSee('Contratos en la matriz');
+    }
+
+    public function test_la_matriz_trae_una_fila_por_contrato_con_sus_totales_y_el_expediente(): void
+    {
+        $p = $this->conOrden('Contrato de la matriz', 'OC-M', '2026-03-10');
+        $s = app(\App\Services\ServicioTableroFase::class);
+        $fila = $s->procesos($this->gerente, 'contractual', ['modo' => 'matriz'])->first();
+
+        $this->assertSame($p->id, (int) $fila->id);
+        $this->assertSame('CUM-1, CUM-2', $fila->cums);
+        $this->assertEquals(14.0, $fila->cantidad);
+        $this->assertNull($fila->precio, 'con varios items no hay un solo precio');
+        $this->assertEquals(10 * 2.5 + 4 * 10, (float) $fila->total);
+        $this->assertSame(0, (int) $fila->entregas_total);
+        $this->assertFalse($fila->expediente_completo);
+        $this->assertCount(4, $fila->documentos_faltantes);
+        $this->assertSame('—', $fila->cierre_soce);
+
+        // documento contractual legalizado: deja de faltar
+        $this->cargarDocumento($p, 'DESIGNACION_ADMINISTRADOR', $this->unidad);
+        DB::select("select set_config('app.transicion_en_curso', 'documentos', false)");
+        DB::table('documentos')->where('proceso_id', $p->id)->where('tipo_documento_id', DB::table('tipos_documento')->where('codigo', 'DESIGNACION_ADMINISTRADOR')->value('id'))
+            ->update(['estado_documento_id' => DB::table('estados_documento')->where('codigo', 'LEGALIZADO')->value('id')]);
+        DB::select("select set_config('app.transicion_en_curso', '', false)");
+        $fila = $s->procesos($this->gerente, 'contractual', ['modo' => 'matriz'])->first();
+        $this->assertCount(3, $fila->documentos_faltantes);
+        $this->assertNotContains('Designación del administrador', $fila->documentos_faltantes);
+    }
+
+    public function test_la_matriz_respeta_los_filtros_y_la_visibilidad(): void
+    {
+        $this->conOrden('Primero', 'OC-1', '2026-03-10');
+        $this->conOrden('Segundo', 'OC-2', '2026-03-11');
+        $s = app(\App\Services\ServicioTableroFase::class);
+
+        $this->assertSame(1, $s->procesos($this->gerente, 'contractual', ['modo' => 'matriz', 'texto' => 'OC-2'])->total());
+        $this->assertSame(0, $s->procesos($this->analista, 'contractual', ['modo' => 'matriz'])->total(), 'quien no ve procesos ajenos no ve contratos');
+        $this->actingAs($this->analista);
+        $this->get(\App\Filament\Pages\TableroContractual::getUrl())->assertForbidden();
+    }
+
+    public function test_la_matriz_se_exporta_a_excel_y_csv(): void
+    {
+        $this->conOrden('Exportable', 'OC-X', '2026-03-10');
+        $s = app(\App\Services\ServicioTableroFase::class);
+        $filas = $s->filasExportacion($this->gerente, 'contractual', ['modo' => 'matriz']);
+        $this->assertCount(2, $filas, 'encabezado + un contrato');
+        $this->assertContains('Con visita in situ', $filas[0]);
+        $this->assertContains('Expediente contractual completo', $filas[0]);
+        $this->assertContains('Cierre SOCE', $filas[0]);
+        $this->assertSame('No', $filas[1][array_search('Expediente contractual completo', $filas[0], true)]);
+
+        $ruta = $s->generarExcelMatriz($this->gerente, ['modo' => 'matriz']);
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($ruta));
+        $this->assertStringContainsString('Por establecimiento', (string) $zip->getFromName('xl/workbook.xml'));
+        $zip->close();
+        @unlink($ruta);
+
+        $this->actingAs($this->gerente);
+        Livewire::test(\App\Filament\Pages\TableroContractual::class)->call('cambiarModo', 'matriz')
+            ->callAction('exportarExcel')->assertFileDownloaded();
+        Livewire::test(\App\Filament\Pages\TableroContractual::class)->call('cambiarModo', 'matriz')
+            ->callAction('exportar')->assertFileDownloaded();
+    }
 }

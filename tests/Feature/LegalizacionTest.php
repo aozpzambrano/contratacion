@@ -446,6 +446,52 @@ class LegalizacionTest extends TestCase
         $this->actingAs($this->jefe)->get($url)->assertOk();
     }
 
+    public function test_con_una_version_nueva_el_pdf_legalizado_anterior_ya_no_aplica(): void
+    {
+        $this->remitirLegalizados($this->proceso, $this->unidad);
+        $informe = $this->informe->fresh();
+        $this->assertSame('LEGALIZADO', $this->estado($informe));
+        $this->assertNotNull($informe->legalizacionVigente());
+        $legalizadoV1 = $informe->legalizacionVigente()->archivo_id;
+
+        // una version 2 que no es legalizada (p. ej. cargada directo): el legalizado de la version 1 ya no corresponde
+        $archivo = DB::table('archivos')->insertGetId([
+            'disco' => ServicioDocumento::DISCO, 'ruta' => 'pruebas/v2_'.$informe->id.'.pdf', 'nombre_original' => 'v2.pdf',
+            'nombre_interno' => (string) \Illuminate\Support\Str::uuid().'.pdf', 'extension' => 'pdf', 'mime' => 'application/pdf',
+            'tamano_bytes' => 10, 'hash_sha256' => str_repeat('b', 64), 'user_id' => $this->unidad->id,
+        ]);
+        Storage::disk(ServicioDocumento::DISCO)->put('pruebas/v2_'.$informe->id.'.pdf', "%PDF-1.4\nv2");
+        DB::table('documento_versiones')->insert(['documento_id' => $informe->id, 'numero_version' => 0, 'archivo_id' => $archivo, 'user_id' => $this->unidad->id]);
+
+        $informe = $informe->fresh();
+        $this->assertSame(2, (int) $informe->versionActual->numero_version);
+        $this->assertNull($informe->legalizacionVigente());
+        $this->actingAs($this->unidad)->get(route('documentos.descargar_legalizado', $informe))->assertNotFound();
+
+        Livewire::test(DocumentosRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->assertTableActionHidden('descargar_legalizado', $informe->id)
+            ->assertTableActionVisible('descargar', $informe->id);
+        $this->assertNotSame($legalizadoV1, $archivo);
+    }
+
+    public function test_la_version_nueva_del_administrador_de_datos_es_la_legalizada(): void
+    {
+        $this->remitirLegalizados($this->proceso, $this->unidad);
+        $informe = $this->informe->fresh();
+        $datos = User::factory()->conRoles('CARGA_DATOS')->create();
+        [$ruta, $nombre] = $this->pdfTemporal('informe_v2.pdf', "%PDF-1.4\nversion2");
+        app(ServicioDocumento::class)->agregarVersion($informe, $ruta, $nombre, 'Correccion', $datos);
+
+        $informe = $informe->fresh();
+        $this->assertSame(2, (int) $informe->versionActual->numero_version);
+        $this->assertSame('LEGALIZADO', $this->estado($informe));
+        $this->assertSame($informe->versionActual->archivo_id, $informe->legalizacionVigente()->archivo_id);
+        $this->actingAs($datos)->get(route('documentos.descargar_legalizado', $informe))->assertOk();
+
+        Livewire::test(DocumentosRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
+            ->assertTableActionVisible('descargar_legalizado', $informe->id);
+    }
+
     public function test_la_pantalla_muestra_el_boton_a_la_unidad_y_la_solicitud_a_todos(): void
     {
         $this->actingAs($this->unidad);

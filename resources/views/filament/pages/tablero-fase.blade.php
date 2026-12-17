@@ -54,7 +54,11 @@
         </div>
     </x-filament::section>
 
-    @include('filament.pages.partials.tablero-fase-detalle')
+    @if ($matriz)
+        @include('filament.pages.partials.tablero-matriz')
+    @else
+        @include('filament.pages.partials.tablero-fase-detalle')
+    @endif
 
     @if ($procesos->total() > 10)
         <x-filament::pagination :paginator="$procesos" :page-options="[10, 25]" current-page-option-property="porPagina" />

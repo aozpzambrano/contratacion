@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
  * Tableros Precontractual y Contractual (solo lectura). Ambos listan los procesos que ya tienen orden de compra:
  *  - Precontractual: como llegaron a la orden (ronda, analista, publicaciones, ofertas, proveedor adjudicado, orden y monto).
  *  - Contractual: su seguimiento (administrador de contrato, plan de entregas y avance), con tres botones: con orden de
- *    compra (todos), en ejecucion y finalizados.
+ *    compra (todos), en ejecucion y finalizados, mas la «Matriz de seguimiento» (una fila por contrato, con detalle por establecimiento).
  */
 class ServicioTableroFase
 {
@@ -25,7 +25,21 @@ class ServicioTableroFase
         'orden' => ['Con orden de compra', null],
         'ejecucion' => ['En ejecución', ['ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE']],
         'finalizados' => ['Finalizados', ['CERRADO_SOCE', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO']],
+        'matriz' => ['Matriz de seguimiento', null],
     ];
+
+    /** Documentos que debe tener LEGALIZADOS un contrato para considerar completa su Fase Contractual del expediente. */
+    public const DOCUMENTOS_CONTRACTUALES = [
+        'CONTRATO_ORDEN_COMPRA_LEGALIZADA' => 'Contrato u orden de compra legalizada',
+        'DESIGNACION_ADMINISTRADOR' => 'Designación del administrador',
+        'ORDEN_DISTRIBUCION' => 'Orden de distribución',
+        'ACTA_ENTREGA_RECEPCION_DEFINITIVA' => 'Acta entrega-recepción definitiva',
+    ];
+
+    public static function esMatriz(string $fase, ?string $modo): bool
+    {
+        return $fase === self::CONTRACTUAL && $modo === 'matriz';
+    }
 
     /** Botones del tablero Precontractual: con orden de compra, en tramite y devueltos (estos dos sin orden, como en Compras Estrategicas). */
     public const MODOS_PRECONTRACTUAL = [
@@ -123,6 +137,12 @@ class ServicioTableroFase
         if (self::sinOrden($fase, $filtros['modo'] ?? null)) {
             return app(ServicioGerente::class)->procesos($usuario, $filtros, $porPagina);
         }
+        if (self::esMatriz($fase, $filtros['modo'] ?? null)) {
+            $pagina = $this->consultaMatriz($usuario, $filtros)->paginate($porPagina);
+            $pagina->setCollection($this->decorarMatriz($pagina->getCollection()));
+
+            return $pagina;
+        }
         $pagina = $this->consulta($usuario, $fase, $filtros)->paginate($porPagina);
         $pagina->setCollection($this->decorar($pagina->getCollection(), $fase));
 
@@ -184,6 +204,9 @@ class ServicioTableroFase
         if (self::sinOrden($fase, $filtros['modo'] ?? null)) {
             return app(ServicioGerente::class)->filasExportacion($usuario, $filtros);
         }
+        if (self::esMatriz($fase, $filtros['modo'] ?? null)) {
+            return $this->filasMatriz($usuario, $filtros);
+        }
         $contractual = $fase === self::CONTRACTUAL;
         $filas = [array_merge(
             ['Objeto de la contratación', 'Código del proceso', 'Ronda', 'Categoría', 'Estado', 'Número de la orden de compra', 'Fecha de la orden de compra', 'Proveedor'],
@@ -204,6 +227,147 @@ class ServicioTableroFase
         }
 
         return $filas;
+    }
+
+    // ---------------------------------------------------------------- matriz de seguimiento
+
+    /** Una fila por contrato (proceso con orden de compra), con el avance de las entregas y el seguimiento agregados. */
+    private function consultaMatriz(User $usuario, array $filtros): Builder
+    {
+        $docs = "'".implode("','", array_keys(self::DOCUMENTOS_CONTRACTUALES))."'";
+        $columnas = ['p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'p.categoria_producto as categoria', 'r.nombre as ronda',
+            'oc.numero as numero_orden', 'oc.fecha_orden', 'oc.oferta_id', 'oc.administrador_nombre as administrador', 'pr.razon_social as proveedor',
+            'e.codigo as estado_codigo', 'e.nombre as estado', 'oc.multas_estado', 'oc.suspension_estado',
+            DB::raw($this->totalSql().' as total'),
+            DB::raw('(select count(*) from entregas en where en.proceso_id = p.id) as plan_entregas'),
+            DB::raw('coalesce(a.total, 0) as entregas_total'), DB::raw('coalesce(a.realizadas, 0) as entregas_realizadas'),
+            DB::raw('coalesce(a.entregadas, 0) as entregas_entregadas'), DB::raw('coalesce(a.liberadas, 0) as entregas_liberadas'),
+            DB::raw('coalesce(a.en_transito, 0) as entregas_en_transito'), DB::raw('coalesce(a.por_recibir, 0) as entregas_por_recibir'),
+            DB::raw('coalesce(a.novedad, 0) as entregas_novedad'),
+            DB::raw('coalesce(a.planificadas, 0) as unidades_planificadas'), DB::raw('coalesce(a.unidades_entregadas, 0) as unidades_entregadas'),
+            DB::raw('(select count(distinct l.establecimiento_id) from distribucion_lineas l join distribuciones d on d.id = l.distribucion_id where d.proceso_id = p.id) as establecimientos'),
+            DB::raw('(select count(*) from visitas_in_situ v where v.proceso_id = p.id) as visitados'),
+            DB::raw("(select string_agg(distinct t.codigo, ',') from documentos dc join tipos_documento t on t.id = dc.tipo_documento_id
+                join estados_documento ed on ed.id = dc.estado_documento_id
+                where dc.proceso_id = p.id and dc.deleted_at is null and ed.codigo = 'LEGALIZADO' and t.codigo in ({$docs})) as documentos_presentes")];
+
+        return $this->base($usuario, self::CONTRACTUAL, $filtros)
+            ->leftJoinSub(
+                DB::table('distribucion_parciales as dp')->selectRaw("dp.proceso_id, count(*) as total,
+                    count(*) filter (where dp.estado in ('ENTREGADO','LIBERADO')) as realizadas,
+                    count(*) filter (where dp.estado = 'ENTREGADO') as entregadas, count(*) filter (where dp.estado = 'LIBERADO') as liberadas,
+                    count(*) filter (where dp.estado = 'EN_TRANSITO') as en_transito, count(*) filter (where dp.estado = 'POR_RECIBIR') as por_recibir,
+                    count(*) filter (where dp.estado in ('CON_NOVEDAD','RECHAZADO')) as novedad,
+                    coalesce(sum(dp.cantidad), 0) as planificadas,
+                    coalesce(sum(coalesce(dp.cantidad_entregada, dp.cantidad)) filter (where dp.estado in ('ENTREGADO','LIBERADO')), 0) as unidades_entregadas")
+                    ->groupBy('dp.proceso_id'),
+                'a', 'a.proceso_id', '=', 'p.id')
+            ->select($columnas)->orderByDesc('oc.fecha_orden')->orderByDesc('p.id');
+    }
+
+    private function decorarMatriz($filas)
+    {
+        $items = $this->items($filas->pluck('oferta_id')->all())->groupBy('oferta_id');
+        $multas = ServicioDatosOrden::SEGUIMIENTO['multas'][2];
+        $suspension = ServicioDatosOrden::SEGUIMIENTO['suspension'][2];
+
+        return $filas->map(function ($f) use ($items, $multas, $suspension) {
+            $it = ($items[$f->oferta_id] ?? collect())->values();
+            $f->items = $it;
+            $f->cums = $it->pluck('cum')->implode(', ');
+            $f->cantidad = (float) $it->sum('cantidad');
+            $f->precio = $it->count() === 1 ? (float) $it->first()->precio : null;   // con varios items no hay un solo precio
+            $f->avance = (int) $f->unidades_planificadas > 0 ? (int) round(100 * (int) $f->unidades_entregadas / (int) $f->unidades_planificadas) : null;
+            $f->multas = $multas[$f->multas_estado] ?? $f->multas_estado;
+            $f->suspension = $suspension[$f->suspension_estado] ?? $f->suspension_estado;
+            $presentes = array_filter(explode(',', (string) $f->documentos_presentes));
+            $f->documentos_faltantes = array_values(array_diff_key(self::DOCUMENTOS_CONTRACTUALES, array_flip($presentes)));
+            $f->expediente_completo = $f->documentos_faltantes === [];
+            $f->cierre_soce = match ($f->estado_codigo) {
+                'CERRADO_SOCE' => 'Cerrado en SOCE',
+                'PENDIENTE_CIERRE_SOCE' => 'Pendiente de cierre en SOCE',
+                default => '—',
+            };
+
+            return $f;
+        });
+    }
+
+    /** Matriz para exportar: una fila por contrato. */
+    private function filasMatriz(User $usuario, array $filtros): array
+    {
+        $liberacion = ServicioEstadosEntrega::liberacionHabilitada();
+        $filas = [array_merge(
+            ['Objeto de la contratación', 'Código del proceso', 'CUM/CUDIM', 'Número de la orden de compra', 'Fecha de la orden de compra', 'Proveedor', 'Administrador de contrato',
+                'Cantidad total', 'Precio unitario', 'Total', 'Estado del proceso', 'Entregas planificadas', 'Entregas realizadas'],
+            $liberacion ? ['Entregas liberadas'] : [],
+            ['Entregas entregadas', 'Entregas en tránsito', 'Entregas por recibir', 'Entregas con novedad', '% de unidades entregadas', 'Multas', 'Suspensión',
+                'Establecimientos', 'Con visita in situ', 'Expediente contractual completo', 'Documentos que faltan', 'Cierre SOCE'],
+        )];
+        foreach ($this->decorarMatriz($this->consultaMatriz($usuario, $filtros)->get()) as $p) {
+            $filas[] = array_merge(
+                [$p->objeto, $p->codigo, $p->cums, $p->numero_orden, $p->fecha_orden, $p->proveedor, $p->administrador, $p->cantidad, $p->precio, (float) $p->total, $p->estado,
+                    (int) $p->entregas_total, (int) $p->entregas_realizadas],
+                $liberacion ? [(int) $p->entregas_liberadas] : [],
+                [(int) $p->entregas_entregadas, (int) $p->entregas_en_transito, (int) $p->entregas_por_recibir, (int) $p->entregas_novedad, $p->avance, $p->multas, $p->suspension,
+                    (int) $p->establecimientos, (int) $p->visitados, $p->expediente_completo ? 'Sí' : 'No', implode('; ', $p->documentos_faltantes), $p->cierre_soce],
+            );
+        }
+
+        return $filas;
+    }
+
+    /** Detalle por establecimiento de un contrato de la matriz (solo si el usuario puede ver el proceso). */
+    public function detalleEstablecimientos(User $usuario, int $procesoId): array
+    {
+        if (! Proceso::query()->visiblesPara($usuario)->where('procesos.id', $procesoId)->exists()) {
+            return [];
+        }
+
+        return DB::select("
+            select e.id, e.codigo, e.entidad, e.provincia, e.canton, v.fecha_visita, v.observacion as observacion_visita,
+                   coalesce(a.total, 0) as entregas, coalesce(a.realizadas, 0) as realizadas, coalesce(a.en_transito, 0) as en_transito,
+                   coalesce(a.planificadas, 0) as planificadas, coalesce(a.entregadas, 0) as entregadas
+              from establecimientos e
+              left join visitas_in_situ v on v.proceso_id = ? and v.establecimiento_id = e.id
+              left join lateral (
+                    select count(*) as total, count(*) filter (where dp.estado in ('ENTREGADO','LIBERADO')) as realizadas,
+                           count(*) filter (where dp.estado = 'EN_TRANSITO') as en_transito, coalesce(sum(dp.cantidad), 0) as planificadas,
+                           coalesce(sum(coalesce(dp.cantidad_entregada, dp.cantidad)) filter (where dp.estado in ('ENTREGADO','LIBERADO')), 0) as entregadas
+                      from distribucion_parciales dp join distribucion_lineas l2 on l2.id = dp.linea_id
+                     where dp.proceso_id = ? and l2.establecimiento_id = e.id) a on true
+             where e.id in (select l.establecimiento_id from distribucion_lineas l join distribuciones d on d.id = l.distribucion_id where d.proceso_id = ?)
+             order by e.codigo", [$procesoId, $procesoId, $procesoId]);
+    }
+
+    /** Excel de la matriz: hoja «Matriz» (una fila por contrato) y hoja «Por establecimiento» (detalle de cada contrato). */
+    public function generarExcelMatriz(User $usuario, array $filtros): string
+    {
+        $detalle = [['Código del proceso', 'Número de la orden de compra', 'Unicódigo', 'Establecimiento', 'Provincia', 'Cantón', 'Entregas planificadas', 'Entregas realizadas',
+            'Unidades planificadas', 'Unidades entregadas', 'Fecha de visita in situ', 'Observación de la visita in situ']];
+        foreach ($this->consultaMatriz($usuario, $filtros)->get() as $p) {
+            foreach ($this->detalleEstablecimientos($usuario, (int) $p->id) as $e) {
+                $detalle[] = [$p->codigo, $p->numero_orden, $e->codigo, $e->entidad, $e->provincia, $e->canton, (int) $e->entregas, (int) $e->realizadas,
+                    (int) $e->planificadas, (int) $e->entregadas, $e->fecha_visita, $e->observacion_visita];
+            }
+        }
+
+        $ruta = tempnam(sys_get_temp_dir(), 'mtz').'.xlsx';
+        $writer = new \OpenSpout\Writer\XLSX\Writer;
+        $writer->openToFile($ruta);
+        $negrita = (new \OpenSpout\Common\Entity\Style\Style)->setFontBold();
+        foreach (['Matriz de seguimiento' => $this->filasMatriz($usuario, $filtros), 'Por establecimiento' => $detalle] as $nombre => $filas) {
+            if ($nombre !== 'Matriz de seguimiento') {
+                $writer->addNewSheetAndMakeItCurrent();
+            }
+            $writer->getCurrentSheet()->setName($nombre);
+            foreach ($filas as $i => $fila) {
+                $writer->addRow(\OpenSpout\Common\Entity\Row::fromValues($fila, $i === 0 ? $negrita : null));
+            }
+        }
+        $writer->close();
+
+        return $ruta;
     }
 
     /** Escribe las filas en un Excel de una hoja y devuelve la ruta temporal (quien lo descarga debe borrarla). */

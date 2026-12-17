@@ -21,6 +21,9 @@ use ZipArchive;
  *   Fase Precontractual/          09. Publicacion para la recepcion de ofertas (con las ofertas), 10. Revision y recomendacion
  *                                 de seleccion, 11. POA, 12. PAC, 13. Certificacion Presupuestaria, 14. Autorizacion de Inicio,
  *                                 el Check List en la raiz y la carpeta "Otros documentos"
+ *   Fase Contractual/             01. Orden de compra, 02. Designacion del Administrador de Contrato, 03. Orden de distribucion y entregas
+ *                                 (con el reporte de entregas y visitas in situ), 04. Facturas y solicitudes de pago, 05. Actas de
+ *                                 entrega-recepcion, 06. Informes de administracion, 07. Terminacion del contrato y "Otros documentos"
  *
  * Documentos del proceso: la version vigente (o el PDF legalizado si lo tienen). Plantillas: rellenadas con el proceso.
  */
@@ -30,7 +33,11 @@ class ServicioExpedientePublicacion
 
     public const FASE_PRECONTRACTUAL = 'Fase Precontractual';
 
+    public const FASE_CONTRACTUAL = 'Fase Contractual';
+
     public const OTROS = 'Otros documentos';
+
+    private const C03 = '03. Orden de distribución y entregas';
 
     private const F09 = '09. Publicación para la recepción de ofertas';
 
@@ -68,7 +75,32 @@ class ServicioExpedientePublicacion
         'CERTIFICACION_PRESUPUESTARIA' => [self::FASE_PRECONTRACTUAL, '13. Certificación Presupuestaria'],
         'AUTORIZACION_GASTO' => [self::FASE_PRECONTRACTUAL, '14. Autorización del gasto e inicio del procedimiento'],
         'CHECKLIST' => [self::FASE_PRECONTRACTUAL, null],
+        // Fase Contractual: desde la orden de compra hasta el cierre de la ejecucion
+        'ORDEN_COMPRA' => [self::FASE_CONTRACTUAL, '01. Orden de compra'],
+        'CONTRATO_ORDEN_COMPRA_LEGALIZADA' => [self::FASE_CONTRACTUAL, '01. Orden de compra'],
+        'DESIGNACION_ADMINISTRADOR' => [self::FASE_CONTRACTUAL, '02. Designación del Administrador de Contrato'],
+        'ORDEN_DISTRIBUCION' => [self::FASE_CONTRACTUAL, self::C03],
+        'PROPUESTA_ENTREGA' => [self::FASE_CONTRACTUAL, self::C03],
+        'DOCUMENTO_ENTREGA' => [self::FASE_CONTRACTUAL, self::C03],
+        'DOCUMENTO_SANITARIO_LOTE' => [self::FASE_CONTRACTUAL, self::C03],
+        'ACTA_RECEPCION_CENTRO_LOGISTICO' => [self::FASE_CONTRACTUAL, self::C03],
+        'ACTA_RECEPCION_ORIGEN' => [self::FASE_CONTRACTUAL, self::C03],
+        'ACTA_LIBERACION' => [self::FASE_CONTRACTUAL, self::C03],
+        'FACTURA' => [self::FASE_CONTRACTUAL, '04. Facturas y solicitudes de pago'],
+        'SOLICITUD_PAGO' => [self::FASE_CONTRACTUAL, '04. Facturas y solicitudes de pago'],
+        'ACTA_ENTREGA_RECEPCION_PROVISIONAL' => [self::FASE_CONTRACTUAL, '05. Actas de entrega-recepción'],
+        'ACTA_ENTREGA_RECEPCION_DEFINITIVA' => [self::FASE_CONTRACTUAL, '05. Actas de entrega-recepción'],
+        'ACTA_PARCIAL_DEFINITIVA' => [self::FASE_CONTRACTUAL, '05. Actas de entrega-recepción'],
+        'ACTA_REGULARIZACION' => [self::FASE_CONTRACTUAL, '05. Actas de entrega-recepción'],
+        'RECEPCION_TECNICA' => [self::FASE_CONTRACTUAL, '05. Actas de entrega-recepción'],
+        'INFORME_ADMINISTRACION' => [self::FASE_CONTRACTUAL, '06. Informes de administración del contrato'],
+        'TERMINACION_CONTRATO' => [self::FASE_CONTRACTUAL, '07. Terminación del contrato'],
     ];
+
+    /** Fases de tipo de documento que pertenecen a la Fase Contractual del expediente. */
+    private const FASES_CONTRACTUALES = ['CONTRACTUAL', 'EJECUCION_CONTRACTUAL'];
+
+    private const ORDEN_FASES = [self::FASE_PREPARATORIA => 0, self::FASE_PRECONTRACTUAL => 1, self::FASE_CONTRACTUAL => 2];
 
     /** Orden en que se muestran los documentos del proceso (modal de la unidad, Documentos y descarga del expediente). */
     public const ORDEN_TIPOS = [
@@ -96,6 +128,7 @@ class ServicioExpedientePublicacion
         private readonly ServicioDocumentoFijo $fijos,
         private readonly ServicioDocumento $documentos,
         private readonly ServicioOferta $ofertas,
+        private readonly ServicioReporteEntregas $reporteEntregas,
     ) {}
 
     /** Estados en los que el Administrador de Contrato asignado puede generar el expediente. */
@@ -165,14 +198,15 @@ class ServicioExpedientePublicacion
             ->orderBy('id')
             ->get();
 
-        $momentoPrecontractual = $this->primeraEntradaPrecontractual($proceso);
+        $momentoPrecontractual = $this->primeraEntradaMacro($proceso, 'PRECONTRACTUAL');
+        $momentoContractual = $this->primeraEntradaMacro($proceso, 'CONTRACTUAL');
         foreach ($docs as $doc) {
             $tipo = $doc->tipoDocumento->codigo;
             if ($conOfertas && $tipo === 'NECESIDAD_CONTRATACION_FINALIZADA') {
                 continue;
             }
 
-            [$fase, $carpeta] = $this->ubicar($doc, $momentoPrecontractual);
+            [$fase, $carpeta] = $this->ubicar($doc, $momentoPrecontractual, $momentoContractual);
             $items->push($this->opcion("doc_{$doc->id}", $this->etiquetaDocumento($doc), $fase, $carpeta, $tipo));
 
             // el Memorando de solicitud de publicacion tambien va con la publicacion de las ofertas
@@ -191,6 +225,14 @@ class ServicioExpedientePublicacion
             $items->push($this->opcion("fijo_{$fijo->id}", $fijo->nombre.($fijo->es_plantilla ? ' (se completa con los datos del proceso)' : ''), self::FASE_PREPARATORIA, null, 'FIJO'));
         }
 
+        // reporte de entregas (con la visita in situ de cada establecimiento): va con la orden de distribucion y las entregas
+        // (solo cuando el proceso ya esta en la ejecucion contractual o termino)
+        if (in_array($proceso->estadoMacro?->codigo, ['EJECUCION_CONTRACTUAL', 'FINALIZADO'], true)
+            && ($usuario === null || $completo || $this->fijos->puedeVer($proceso, $usuario))
+            && DB::table('distribucion_parciales')->where('proceso_id', $proceso->id)->exists()) {
+            $items->push($this->opcion('reporte_entregas', 'Reporte de entregas y visitas in situ (Excel, generado con los datos actuales)', self::FASE_CONTRACTUAL, self::C03, 'REPORTE'));
+        }
+
         // Carpetas con varios tipos: el nombre del archivo lleva el tipo para identificarlo
         $tiposPorCarpeta = $items->groupBy(fn ($o) => $o['fase'].'/'.($o['carpeta'] ?? ''))->map(fn ($g) => $g->pluck('_tipo')->unique()->count());
         $orden = $items->map(function ($o, $i) use ($tiposPorCarpeta) {
@@ -198,7 +240,7 @@ class ServicioExpedientePublicacion
 
             return [$o, $i];
         })->sortBy(fn ($par) => [
-            $par[0]['fase'] === self::FASE_PREPARATORIA ? 0 : 1,
+            self::ORDEN_FASES[$par[0]['fase']] ?? 9,
             $par[0]['carpeta'] === null ? 'zy' : ($par[0]['carpeta'] === self::OTROS ? 'zz' : $par[0]['carpeta']),
             $par[0]['_tipo'] === 'FIJO' ? 1 : 0,
             self::posicionTipo($par[0]['_tipo']),
@@ -233,11 +275,19 @@ class ServicioExpedientePublicacion
     }
 
     /** [fase, carpeta] del documento: segun su tipo; "Otros documentos" y los tipos sin carpeta propia van a "Otros documentos" de su fase. */
-    private function ubicar(Documento $doc, ?string $momentoPrecontractual): array
+    private function ubicar(Documento $doc, ?string $momentoPrecontractual, ?string $momentoContractual = null): array
     {
         $tipo = $doc->tipoDocumento;
         if (isset(self::UBICACION[$tipo->codigo])) {
             return self::UBICACION[$tipo->codigo];
+        }
+
+        // tipos de la fase contractual / ejecucion sin carpeta propia, u «Otros documentos» cargados desde la fase contractual
+        $contractual = in_array($tipo->fase?->codigo, self::FASES_CONTRACTUALES, true)
+            || ($tipo->codigo === ServicioDocumento::TIPO_OTROS && $momentoContractual !== null && $doc->created_at !== null
+                && $doc->created_at->gt(Carbon::parse($momentoContractual)));
+        if ($contractual) {
+            return [self::FASE_CONTRACTUAL, self::OTROS];
         }
 
         if ($tipo->codigo === ServicioDocumento::TIPO_OTROS) {
@@ -251,11 +301,11 @@ class ServicioExpedientePublicacion
         return [$precontractual ? self::FASE_PRECONTRACTUAL : self::FASE_PREPARATORIA, self::OTROS];
     }
 
-    private function primeraEntradaPrecontractual(Proceso $proceso): ?string
+    private function primeraEntradaMacro(Proceso $proceso, string $macro): ?string
     {
         $momento = DB::table('historial_estados_proceso as h')
             ->join('estados_macro as m', 'm.id', '=', 'h.estado_macro_id')
-            ->where('h.proceso_id', $proceso->id)->where('m.codigo', 'PRECONTRACTUAL')
+            ->where('h.proceso_id', $proceso->id)->where('m.codigo', $macro)
             ->min('h.created_at');
 
         return $momento ? (string) $momento : null;
@@ -338,6 +388,16 @@ class ServicioExpedientePublicacion
                 if ($clave === 'ofertas') {
                     // mismas carpetas que "Descargar ofertas (ZIP)", dentro de la carpeta 09
                     $this->ofertas->agregarOfertasAlZip($zip, $proceso, $directorio.'/Ofertas', $temporales, $usados);
+
+                    continue;
+                }
+
+                if ($clave === 'reporte_entregas') {
+                    $local = $this->reporteEntregas->generar((int) $proceso->id);
+                    $temporales[] = $local;
+                    $nombreZip = $this->nombreUnico($directorio.'/Reporte_de_entregas_y_visitas_in_situ.xlsx', $usados);
+                    $usados[] = $nombreZip;
+                    $zip->addFile($local, $nombreZip);
 
                     continue;
                 }

@@ -6,7 +6,7 @@
     {{-- Cifras de los procesos filtrados --}}
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:1rem;">
         <x-filament::section>
-            <div style="font-size:0.85rem; opacity:0.7;">{{ $sinOrden ? ($modo === 'devueltos' ? 'Procesos devueltos' : 'Procesos en trámite') : ($modo === 'orden' ? 'Procesos con orden de compra' : 'Procesos '.mb_strtolower($modos[$modo][0])) }}</div>
+            <div style="font-size:0.85rem; opacity:0.7;">{{ $sinOrden ? ($modo === 'devueltos' ? 'Procesos devueltos' : 'Procesos en trámite') : ($modo === 'orden' ? 'Procesos con orden de compra' : ($modo === 'matriz' ? 'Contratos en la matriz' : 'Procesos '.mb_strtolower($modos[$modo][0]))) }}</div>
             <div style="font-size:1.5rem; font-weight:600;">{{ $fmt($cifras['procesos']) }}</div>
         </x-filament::section>
         <x-filament::section>

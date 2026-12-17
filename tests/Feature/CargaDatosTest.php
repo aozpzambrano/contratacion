@@ -314,4 +314,83 @@ class CargaDatosTest extends TestCase
         $this->assertTrue($this->datos->tienePermiso('rondas.editar'));
         $this->assertFalse($this->analista->tienePermiso('rondas.editar'));
     }
+    // ---- entrega 24c: lo que sube el Administrador de datos queda legalizado
+
+    /** Sube un documento por el servicio (como la pantalla «Subir documento»). */
+    private function subirPorServicio(Proceso $p, string $tipo, User $usuario): Documento
+    {
+        [$ruta, $nombre] = $this->pdfTemporal($tipo.'.pdf', "%PDF-1.4\n{$tipo}");
+
+        return app(ServicioDocumento::class)->crearDocumento($p, TipoDocumento::where('codigo', $tipo)->firstOrFail(), null, $ruta, $nombre, null, $usuario);
+    }
+
+    private function estadoDocumento(Documento $d): string
+    {
+        return $d->fresh('estadoDocumento')->estadoDocumento->codigo;
+    }
+
+    public function test_el_documento_nuevo_del_administrador_de_datos_nace_legalizado_con_su_archivo(): void
+    {
+        $p = $this->enEstado($this->proceso($this->unidad), 'PUBLICADO', 'PRECONTRACTUAL');
+        $d = $this->subirPorServicio($p, 'INFORME_NECESIDAD', $this->datos);
+
+        $this->assertSame('LEGALIZADO', $this->estadoDocumento($d));
+        $legal = $d->fresh()->legalizacionVigente();
+        $this->assertNotNull($legal);
+        $this->assertSame($d->fresh()->versionActual->archivo_id, $legal->archivo_id);
+        $this->assertSame($this->datos->id, (int) $legal->user_id);
+        $this->assertSame(1, DB::table('historial_estados_documento')->where('documento_id', $d->id)->where('estado_destino_id', DB::table('estados_documento')->where('codigo', 'LEGALIZADO')->value('id'))->count());
+    }
+
+    public function test_la_version_nueva_del_administrador_de_datos_es_la_legalizada(): void
+    {
+        $p = $this->enEstado($this->proceso($this->unidad), 'PUBLICADO', 'PRECONTRACTUAL');
+        $this->cargarDocumento($p, 'INFORME_NECESIDAD', $this->unidad);
+        $d = Documento::where('proceso_id', $p->id)->firstOrFail();
+        $this->assertNotSame('LEGALIZADO', $this->estadoDocumento($d));
+
+        [$ruta, $nombre] = $this->pdfTemporal('corregido.pdf', "%PDF-1.4\nv2");
+        app(ServicioDocumento::class)->agregarVersion($d, $ruta, $nombre, 'Correccion', $this->datos);
+        $d = $d->fresh();
+        $this->assertSame('LEGALIZADO', $this->estadoDocumento($d));
+        $this->assertSame(2, (int) $d->versionActual->numero_version);
+        $this->assertSame($d->versionActual->archivo_id, $d->legalizacionVigente()->archivo_id);
+
+        // otra version sobre un documento ya legalizado: la nueva queda como la legalizada vigente
+        [$ruta, $nombre] = $this->pdfTemporal('corregido3.pdf', "%PDF-1.4\nv3");
+        app(ServicioDocumento::class)->agregarVersion($d, $ruta, $nombre, null, $this->datos);
+        $d = $d->fresh();
+        $this->assertSame(3, (int) $d->versionActual->numero_version);
+        $this->assertSame($d->versionActual->archivo_id, $d->legalizacionVigente()->archivo_id);
+        $this->assertSame('LEGALIZADO', $this->estadoDocumento($d));
+    }
+
+    public function test_el_administrador_de_datos_anula_un_documento_legalizado(): void
+    {
+        $servicio = app(ServicioDocumento::class);
+        $p = $this->enEstado($this->proceso($this->unidad), 'PUBLICADO', 'PRECONTRACTUAL');
+        $d = $this->subirPorServicio($p, 'INFORME_NECESIDAD', $this->datos);
+        $this->assertSame('LEGALIZADO', $this->estadoDocumento($d));
+
+        $this->assertTrue($servicio->puedeAnular($d->fresh(), $this->datos));
+        $this->assertFalse($servicio->puedeAnular($d->fresh(), $this->unidad));
+        $servicio->anularDocumento($d->fresh(), $this->datos, 'Cargado por error');
+        $this->assertSame('ANULADO', $this->estadoDocumento($d));
+    }
+
+    public function test_lo_que_suben_los_demas_roles_no_se_legaliza_solo(): void
+    {
+        $p = $this->enEstado($this->proceso($this->unidad), 'INICIO', 'PREPARATORIA');
+        $this->cargarDocumento($p, 'INFORME_NECESIDAD', $this->unidad);
+        $d = Documento::where('proceso_id', $p->id)->firstOrFail();
+        $this->assertNotSame('LEGALIZADO', $this->estadoDocumento($d));
+        $this->assertNull($d->fresh()->legalizacionVigente());
+    }
+
+    public function test_el_permiso_de_legalizar_datos_es_solo_del_administrador_de_datos(): void
+    {
+        $roles = DB::table('rol_permiso as rp')->join('roles as r', 'r.id', '=', 'rp.rol_id')->join('permisos as p', 'p.id', '=', 'rp.permiso_id')
+            ->where('p.codigo', 'documentos.legalizar_datos')->pluck('r.codigo')->all();
+        $this->assertSame(['CARGA_DATOS'], $roles);
+    }
 }

@@ -184,6 +184,7 @@ class DocumentosRelationManager extends RelationManager
                     ->icon('heroicon-o-check-badge')
                     ->color('success')
                     ->visible(fn (Documento $record) => $record->estadoDocumento?->codigo === 'LEGALIZADO'
+                        && $record->legalizacionVigente() !== null
                         && $servicio->puedeDescargar($record, auth()->user()))
                     ->url(fn (Documento $record) => route('documentos.descargar_legalizado', $record)),
                 Action::make('eliminar')
