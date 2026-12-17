@@ -40,7 +40,6 @@ class ProcesoForm
                                 ->orWhere('rondas_contratacion.id', (int) $get('ronda_id')))
                             ->orderByDesc('anio')->orderBy('nombre'))
                         ->getOptionLabelFromRecordUsing(fn ($record) => $record->nombre.' ('.$record->anio.')')
-                        ->searchable()->preload()
                         ->rule(fn (Get $get) => function (string $atributo, $valor, \Closure $fallar) use ($get) {
                             if ($valor && DB::table('solicitudes_publicacion_ronda')->where('ronda_id', $valor)->where('tipo_proceso_id', (int) $get('tipo_proceso_id'))->exists()) {
                                 $fallar('Compras ya registró el memorando de solicitud de publicación de esta ronda para este tipo de proceso: no se pueden crear más procesos en ella.');
@@ -58,6 +57,7 @@ class ProcesoForm
                         ->columnSpanFull(),
                     TextInput::make('codigo_cpc')
                         ->label('Código CPC')
+                        ->required()
                         ->maxLength(20),
                     Textarea::make('observacion')
                         ->label('Observación')

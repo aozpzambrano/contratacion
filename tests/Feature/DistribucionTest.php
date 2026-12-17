@@ -395,4 +395,13 @@ class DistribucionTest extends TestCase
             ->assertTableActionVisible('detalle', $item)
             ->assertTableActionHidden('reemplazar', $item);
     }
+
+    public function test_la_pestana_distribucion_aparece_solo_despues_de_cargar_el_excel(): void
+    {
+        $this->assertFalse(DistribucionRelationManager::canViewForRecord($this->proceso->fresh(), ViewProceso::class));
+
+        $this->remitir([$this->excel([['T0001', 100, 40, 60]], 'CUM-X')]);
+
+        $this->assertTrue(DistribucionRelationManager::canViewForRecord($this->proceso->fresh(), ViewProceso::class));
+    }
 }

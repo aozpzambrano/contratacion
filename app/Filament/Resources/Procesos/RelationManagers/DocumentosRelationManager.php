@@ -62,7 +62,6 @@ class DocumentosRelationManager extends RelationManager
                 TextColumn::make('estadoDocumento.nombre')->label('Estado')->badge(),
                 TextColumn::make('versionActual.numero_version')->label('Versión')->prefix('v'),
                 TextColumn::make('creador.name')->label('Cargado por'),
-                TextColumn::make('updated_at')->label('Actualizado')->dateTime('d/m/Y H:i'),
             ])
             ->headerActions([
                 Action::make('subir')
@@ -212,7 +211,7 @@ class DocumentosRelationManager extends RelationManager
                         $this->campoArchivo()
                             ->label($this->etiquetaArchivo($record->tipoDocumento))
                             ->acceptedFileTypes($record->tipoDocumento->mimesPermitidos()),
-                        Textarea::make('comentario')->label('Qué cambió en esta versión')->rows(2),
+                        Textarea::make('comentario')->label('Observaciones')->rows(2),
                     ])
                     ->action(function (array $data, Documento $record) use ($servicio) {
                         $this->ejecutar(function () use ($servicio, $data, $record) {

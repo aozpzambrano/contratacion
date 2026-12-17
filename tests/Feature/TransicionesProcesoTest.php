@@ -10,6 +10,7 @@ use App\Services\ServicioDocumento;
 use App\Services\ServicioProceso;
 use DomainException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Tests\Feature\Concerns\CreaProcesos;
@@ -132,8 +133,8 @@ class TransicionesProcesoTest extends TestCase
         $ana2 = User::factory()->conRoles('COMPRAS_ANALISTA')->create(['name' => 'Beto Dos']);
 
         $esperado = fn (int $revision, int $publicar) => [
-            $ana1->id => 'Ana Uno - ('.$revision.' '.($revision === 1 ? 'proceso' : 'procesos').' "En revisión") - ('.$publicar.' procesos "Para publicar")',
-            $ana2->id => 'Beto Dos - (0 procesos "En revisión") - (0 procesos "Para publicar")',
+            $ana1->id => 'Ana Uno - ('.$revision.' '.($revision === 1 ? 'proceso' : 'procesos').' "En revisión") - ('.$publicar.' procesos "Para publicar") - (0 procesos "Comisión")',
+            $ana2->id => 'Beto Dos - (0 procesos "En revisión") - (0 procesos "Para publicar") - (0 procesos "Comisión")',
         ];
 
         $this->assertSame($esperado(0, 0), $this->servicio->analistasConCarga()->only([$ana1->id, $ana2->id])->all());
@@ -221,5 +222,26 @@ class TransicionesProcesoTest extends TestCase
         $this->expectException(DomainException::class);
         $this->expectExceptionMessage('ya tiene codigo');
         $this->servicio->generarCodigo($p->fresh(), $analista);
+    }
+
+    public function test_la_carga_del_analista_agrupa_revision_para_publicar_y_comision(): void
+    {
+        $jefe = User::factory()->conRoles('COMPRAS_JEFE')->create();
+        $unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+        $ana = User::factory()->conRoles('COMPRAS_ANALISTA')->create(['name' => 'Ana Carga']);
+
+        foreach (['EN_REVISION', 'EN_CORRECCION', 'PARA_PUBLICAR', 'EN_COMISION', 'EN_COMISION', 'PUBLICADO'] as $estado) {
+            $p = $this->proceso($unidad, 'Proceso '.$estado);
+            $this->asignar($p, $ana, 'COMPRAS_ANALISTA', $jefe);
+            DB::select("select set_config('app.transicion_en_curso', 'procesos', false)");
+            DB::table('procesos')->where('id', $p->id)->update(['estado_proceso_id' => DB::table('estados_proceso')->where('codigo', $estado)->value('id')]);
+            DB::select("select set_config('app.transicion_en_curso', '', false)");
+        }
+
+        $this->assertSame(
+            'Ana Carga - (2 procesos "En revisión") - (1 proceso "Para publicar") - (2 procesos "Comisión")',
+            $this->servicio->analistasConCarga()->get($ana->id)
+        );
+        $this->assertStringContainsString('Comisión = En designacion de comision + En comision tecnica', $this->servicio->descripcionGruposCarga());
     }
 }

@@ -303,6 +303,7 @@ class RondasTest extends TestCase
             ->fillForm([
                 'tipo_proceso_id' => $a->tipo_proceso_id,
                 'ronda_id' => $this->ronda->id,
+                'codigo_cpc' => '861100011',
                 'objeto_contratacion' => 'Tardio',
                 'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
@@ -355,9 +356,9 @@ class RondasTest extends TestCase
     {
         $a = $this->procesoListo($this->ronda);
 
-        // la unidad requirente no registra el memorando de la ronda
+        // la unidad requirente no entra a la ronda y por tanto no registra el memorando
         $this->actingAs($this->unidad);
-        Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])->assertActionHidden('registrar_solicitud');
+        $this->get(\App\Filament\Resources\Rondas\RondaResource::getUrl('view', ['record' => $this->ronda->getKey()]))->assertForbidden();
 
         $this->actingAs($this->jefe);
         Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])
@@ -403,6 +404,7 @@ class RondasTest extends TestCase
         Livewire::test(CreateProceso::class)
             ->fillForm([
                 'tipo_proceso_id' => TipoProceso::value('id'),
+                'codigo_cpc' => '861100011',
                 'objeto_contratacion' => 'Sin ronda',
                 'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],
@@ -419,6 +421,7 @@ class RondasTest extends TestCase
             ->fillForm([
                 'tipo_proceso_id' => TipoProceso::value('id'),
                 'ronda_id' => $this->ronda->id,
+                'codigo_cpc' => '861100011',
                 'objeto_contratacion' => 'Medicamentos en ronda',
                 'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '123', 'cantidad' => 5, 'descripcion' => 'Paracetamol']],

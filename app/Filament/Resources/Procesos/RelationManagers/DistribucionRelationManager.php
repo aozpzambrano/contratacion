@@ -31,6 +31,12 @@ class DistribucionRelationManager extends RelationManager
 
     protected static bool $isLazy = false;
 
+    /** La pestaña aparece cuando ya se cargó el distributivo (Excel) de algún ítem del proceso. */
+    public static function canViewForRecord(\Illuminate\Database\Eloquent\Model $ownerRecord, string $pageClass): bool
+    {
+        return \Illuminate\Support\Facades\DB::table('distribuciones')->where('proceso_id', $ownerRecord->getKey())->exists();
+    }
+
     public function isReadOnly(): bool
     {
         return true;

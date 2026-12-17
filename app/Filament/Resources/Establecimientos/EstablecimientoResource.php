@@ -24,6 +24,19 @@ class EstablecimientoResource extends Resource
 
     protected static string|UnitEnum|null $navigationGroup = 'Contratación';
 
+    /** La Unidad Requirente no entra a este modulo (ni por el menu ni por la direccion): solo necesita elegir la ronda al crear el proceso. */
+    public static function canViewAny(): bool
+    {
+        $usuario = auth()->user();
+
+        return parent::canViewAny() && ! ($usuario?->tieneRol('UNIDAD_REQUIRENTE') && ! $usuario->tienePermiso('establecimientos.crear'));
+    }
+
+    public static function shouldRegisterNavigation(): bool
+    {
+        return static::canViewAny();
+    }
+
     protected static ?int $navigationSort = 11;
 
     protected static ?string $slug = 'establecimientos';

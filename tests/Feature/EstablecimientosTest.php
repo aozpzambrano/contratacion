@@ -188,7 +188,11 @@ class EstablecimientosTest extends TestCase
             ->assertCanSeeTableRecords(Establecimiento::all())
             ->assertActionVisible('importar');
 
+        // la Unidad Requirente ya no entra al modulo
         $this->actingAs(User::factory()->conRoles('UNIDAD_REQUIRENTE')->create());
+        $this->get(EstablecimientoResource::getUrl())->assertForbidden();
+
+        $this->actingAs(User::factory()->conRoles('COMPRAS_ANALISTA')->create());
         Livewire::test(ListEstablecimientos::class)
             ->assertCanSeeTableRecords(Establecimiento::all())
             ->assertActionHidden('importar');

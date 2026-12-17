@@ -29,6 +29,19 @@ class RondaResource extends Resource
 
     protected static string|UnitEnum|null $navigationGroup = 'Contratación';
 
+    /** La Unidad Requirente no entra a este modulo (ni por el menu ni por la direccion): solo necesita elegir la ronda al crear el proceso. */
+    public static function canViewAny(): bool
+    {
+        $usuario = auth()->user();
+
+        return parent::canViewAny() && ! ($usuario?->tieneRol('UNIDAD_REQUIRENTE') && ! $usuario->tienePermiso('rondas.crear'));
+    }
+
+    public static function shouldRegisterNavigation(): bool
+    {
+        return static::canViewAny();
+    }
+
     protected static ?int $navigationSort = 2;
 
     protected static ?string $modelLabel = 'ronda';

@@ -236,15 +236,37 @@ class ServicioProceso
             ->pluck('name', 'id');
     }
 
+    /** Grupos de estados con los que se muestra la carga de cada analista al asignar. */
+    public const GRUPOS_CARGA = [
+        'En revisión' => ['EN_REVISION', 'EN_CORRECCION'],
+        'Para publicar' => ['PARA_REVISION', 'PARA_PUBLICAR'],
+        'Comisión' => ['EN_DESIGNACION_COMISION', 'EN_COMISION'],
+    ];
+
+    /** Texto de ayuda: que estados entran en cada grupo. */
+    public function descripcionGruposCarga(): string
+    {
+        $nombres = DB::table('estados_proceso')->pluck('nombre', 'codigo');
+
+        return collect(self::GRUPOS_CARGA)->map(fn (array $codigos, string $grupo) => $grupo.' = '
+            .collect($codigos)->map(fn ($c) => $nombres[$c] ?? $c)->implode(' + '))->implode('; ').'.';
+    }
+
     /**
-     * Analistas con su carga actual para elegir al asignar: "Nombre - (N procesos "En revisión") - (M procesos "Para publicar")".
-     * Cuenta los procesos donde el analista tiene la asignacion vigente.
+     * Analistas con su carga actual para elegir al asignar: "Nombre - (N procesos "En revisión") - (M procesos "Para publicar") - (K procesos "Comisión")".
+     * Cuenta los procesos donde el analista tiene la asignacion vigente, agrupando los estados segun GRUPOS_CARGA.
      *
      * @return Collection<int, string> id => texto
      */
     public function analistasConCarga(): Collection
     {
         $analistas = $this->analistasDisponibles();
+        $grupoDe = [];
+        foreach (self::GRUPOS_CARGA as $grupo => $codigos) {
+            foreach ($codigos as $codigo) {
+                $grupoDe[$codigo] = $grupo;
+            }
+        }
 
         $conteos = DB::table('asignaciones_proceso as a')
             ->join('procesos as p', 'p.id', '=', 'a.proceso_id')
@@ -254,19 +276,19 @@ class ServicioProceso
             ->where('r.codigo', 'COMPRAS_ANALISTA')
             ->whereNull('p.deleted_at')
             ->whereIn('a.user_id', $analistas->keys())
-            ->whereIn('e.codigo', ['EN_REVISION', 'PARA_PUBLICAR'])
+            ->whereIn('e.codigo', array_keys($grupoDe))
             ->groupBy('a.user_id', 'e.codigo')
             ->selectRaw('a.user_id, e.codigo, count(distinct p.id) as total')
             ->get()
             ->groupBy('user_id');
 
-        return $analistas->map(function (string $nombre, int $id) use ($conteos) {
-            $porEstado = ($conteos->get($id) ?? collect())->pluck('total', 'codigo');
-            $revision = (int) ($porEstado['EN_REVISION'] ?? 0);
-            $publicar = (int) ($porEstado['PARA_PUBLICAR'] ?? 0);
+        return $analistas->map(function (string $nombre, int $id) use ($conteos, $grupoDe) {
+            $porGrupo = array_fill_keys(array_keys(self::GRUPOS_CARGA), 0);
+            foreach ($conteos->get($id) ?? [] as $fila) {
+                $porGrupo[$grupoDe[$fila->codigo]] += (int) $fila->total;
+            }
 
-            return "{$nombre} - ({$revision} ".($revision === 1 ? 'proceso' : 'procesos').' "En revisión") - ('
-                .$publicar.' '.($publicar === 1 ? 'proceso' : 'procesos').' "Para publicar")';
+            return $nombre.collect($porGrupo)->map(fn (int $n, string $grupo) => ' - ('.$n.' '.($n === 1 ? 'proceso' : 'procesos').' "'.$grupo.'")')->implode('');
         });
     }
 

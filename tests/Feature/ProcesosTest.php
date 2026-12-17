@@ -28,6 +28,7 @@ class ProcesosTest extends TestCase
             ->fillForm([
                 'tipo_proceso_id' => TipoProceso::value('id'),
                 'ronda_id' => Ronda::create(['nombre' => 'Ronda '.uniqid(), 'anio' => 2026])->id,
+                'codigo_cpc' => '861100011',
                 'objeto_contratacion' => 'Adquisicion de medicamentos',
                 'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '12345-1', 'cantidad' => 10, 'descripcion' => 'Paracetamol 500 mg']],
@@ -93,6 +94,7 @@ class ProcesosTest extends TestCase
             ->fillForm([
                 'tipo_proceso_id' => TipoProceso::value('id'),
                 'ronda_id' => Ronda::create(['nombre' => 'Ronda '.uniqid(), 'anio' => 2026])->id,
+                'codigo_cpc' => '861100011',
                 'objeto_contratacion' => 'Proceso a enviar',
                 'categoria_producto' => 'MEDICAMENTO',
                 'items' => [['cum' => '1', 'cantidad' => 1, 'descripcion' => 'x']],
@@ -136,5 +138,21 @@ class ProcesosTest extends TestCase
         $this->expectException(\Illuminate\Database\QueryException::class);
         DB::table('procesos')->where('id', $p->id)
             ->update(['estado_proceso_id' => EstadoProceso::where('codigo', 'PUBLICADO')->value('id')]);
+    }
+
+    public function test_el_codigo_cpc_es_obligatorio_al_crear_el_proceso(): void
+    {
+        $this->actingAs(User::factory()->conRoles('UNIDAD_REQUIRENTE')->create());
+
+        Livewire::test(CreateProceso::class)
+            ->fillForm([
+                'tipo_proceso_id' => TipoProceso::value('id'),
+                'ronda_id' => Ronda::create(['nombre' => 'Ronda '.uniqid(), 'anio' => 2026])->id,
+                'objeto_contratacion' => 'Sin CPC',
+                'categoria_producto' => 'MEDICAMENTO',
+                'items' => [['cum' => '1', 'cantidad' => 1, 'descripcion' => 'x']],
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['codigo_cpc' => 'required']);
     }
 }
