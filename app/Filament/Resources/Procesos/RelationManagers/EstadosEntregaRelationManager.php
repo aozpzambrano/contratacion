@@ -49,7 +49,14 @@ class EstadosEntregaRelationManager extends RelationManager
 
     public static function canViewForRecord(\Illuminate\Database\Eloquent\Model $ownerRecord, string $pageClass): bool
     {
-        return DB::table('distribucion_parciales')->where('proceso_id', $ownerRecord->getKey())->exists();
+        // solo cuando el proceso ya tiene Administrador de Contrato asignado (y con distribucion); la Unidad Requirente no la ve
+        if (auth()->user()?->tieneRol('UNIDAD_REQUIRENTE')) {
+            return false;
+        }
+
+        return DB::table('distribucion_parciales')->where('proceso_id', $ownerRecord->getKey())->exists()
+            && DB::table('asignaciones_proceso as a')->join('roles as r', 'r.id', '=', 'a.rol_id')
+                ->where('a.proceso_id', $ownerRecord->getKey())->where('a.activo', true)->where('r.codigo', 'ADMIN_CONTRATO')->exists();
     }
 
     private function puedeGestionar(): bool

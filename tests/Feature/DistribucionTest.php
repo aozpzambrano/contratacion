@@ -284,8 +284,8 @@ class DistribucionTest extends TestCase
         Livewire::test(DistribucionRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
             ->assertSee('CUM-X')
             ->assertSee('CUM-Y')
-            ->assertSee('Generada')
-            ->assertSee('Sin distribución');
+            ->assertDontSee('Generada')
+            ->assertDontSee('Sin distribución');
     }
     // ---- reemplazo del distributivo (entrega 19a) ----
 
@@ -390,18 +390,27 @@ class DistribucionTest extends TestCase
         Livewire::test(DistribucionRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
             ->assertTableActionVisible('reemplazar', $item);
 
-        $this->actingAs($this->unidad);
+        // el Jefe de Compras ve la pestaña pero no reemplaza; la Unidad Requirente ya no la ve
+        $this->actingAs($this->jefe);
         Livewire::test(DistribucionRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
             ->assertTableActionVisible('detalle', $item)
             ->assertTableActionHidden('reemplazar', $item);
+        $this->actingAs($this->unidad);
+        $this->assertFalse(DistribucionRelationManager::canViewForRecord($this->proceso->fresh(), ViewProceso::class));
     }
 
     public function test_la_pestana_distribucion_aparece_solo_despues_de_cargar_el_excel(): void
     {
+        $this->actingAs($this->analista);
         $this->assertFalse(DistribucionRelationManager::canViewForRecord($this->proceso->fresh(), ViewProceso::class));
 
         $this->remitir([$this->excel([['T0001', 100, 40, 60]], 'CUM-X')]);
 
+        $this->actingAs($this->analista);
         $this->assertTrue(DistribucionRelationManager::canViewForRecord($this->proceso->fresh(), ViewProceso::class));
+
+        // la Unidad Requirente no ve la pestaña
+        $this->actingAs($this->unidad);
+        $this->assertFalse(DistribucionRelationManager::canViewForRecord($this->proceso->fresh(), ViewProceso::class));
     }
 }

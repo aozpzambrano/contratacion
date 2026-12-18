@@ -13,3 +13,13 @@ Sin cambios de base de datos.
 - **Rondas y Establecimientos**: la Unidad Requirente ya no entra a los módulos ni por la dirección (403). Conserva el permiso de lectura para elegir la ronda al crear el proceso.
 - **Documentos**: se quitó la columna «Actualizado».
 - **Nueva versión / Subir documento**: «Qué cambió en esta versión» pasa a «Observaciones».
+
+## Tercera tanda (17/12)
+- «Remitir documentos legalizados»: «La documentación pasa al área de compras para su publicación.»
+- «Distribución»: se quitaron las columnas «Distribución» (Generada) y «Archivo».
+- «Estados de entrega»: solo se ve cuando el proceso tiene Administrador de Contrato asignado.
+- «Distribución» y «Estados de entrega» no los ve la Unidad Requirente.
+
+## Cuarta tanda (18/12)
+- «Solicitud de publicación» (ficha del proceso): solo N.° de memorando y Publicaciones solicitadas; se quitó el estado de la solicitud.
+- «Rondas» y «Establecimientos»: tampoco los ve ni entra el Analista de Compras (403 por la dirección).

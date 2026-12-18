@@ -351,7 +351,7 @@ class ViewProceso extends ViewRecord
             ->icon('heroicon-o-currency-dollar')
             ->color('success')
             ->modalHeading('Registrar ofertas')
-            ->modalDescription('Cada oferta cubre todos los ítems. El total de cada ítem es cantidad × precio unitario. Al final cargue la Necesidad de Contratación Finalizada de esta publicación (también si no recibió ofertas).')
+            ->modalDescription('Registrar las ofertas recibidas en el sistema SOCE.')
             ->modalSubmitActionLabel('Registrar ofertas')
             ->modalWidth('5xl')
             ->fillForm(fn () => ['numero_ofertas' => 1, 'ofertas' => [$this->filaOferta($proceso)]])
@@ -438,8 +438,8 @@ class ViewProceso extends ViewRecord
                         // queda cargado) o se sube comprimida en un ZIP.
                         Hidden::make('nombres_archivos'),
                         FileUpload::make('archivos')
-                            ->label('Oferta del proveedor (arrastre la carpeta o seleccione los archivos)')
-                            ->helperText('PDF, Word, Excel o ZIP. Puede cargar varios archivos a la vez; los nombres se conservan.')
+                            ->label('Oferta del proveedor')
+                            ->helperText('Puede cargar varios archivos (PDF, Word, Excel o ZIP).')
                             ->disk(ServicioDocumento::DISCO)
                             ->directory('temporal')
                             ->visibility('private')
@@ -634,7 +634,7 @@ class ViewProceso extends ViewRecord
             ->modalHeading($reapertura ? 'Reabrir proceso' : 'Remitir documentos legalizados')
             ->modalDescription($reapertura
                 ? 'Se abre un nuevo ciclo: los datos del ciclo anterior quedan en el historial y el nuevo memorando se guarda en Documentos. Se piden solo los documentos que el proceso aún no tiene.'
-                : 'Al confirmar, la documentación legalizada pasa al área para su publicación.')
+                : 'La documentación pasa al área de compras para su publicación.')
             ->modalSubmitActionLabel($reapertura ? 'Reabrir' : 'Remitir')
             ->modalWidth('3xl')
             ->schema($campos)
@@ -1317,7 +1317,7 @@ class ViewProceso extends ViewRecord
     {
         $campos = [
             Textarea::make('comentario')
-                ->label($transicion->requiere_comentario ? 'Comentario (obligatorio)' : 'Comentario (opcional)')
+                ->label($transicion->requiere_comentario ? 'Comentario (obligatorio)' : 'Comentario')
                 ->required($transicion->requiere_comentario),
         ];
 
@@ -1347,7 +1347,7 @@ class ViewProceso extends ViewRecord
             $documentos = $enRevision->mapWithKeys(fn ($d) => [$d->id => $d->titulo.(in_array($d->id, $bloqueados, true) ? ' (nueva versión, se debe corregir)' : '')]);
             array_unshift($campos, CheckboxList::make('documentos')
                 ->label('Documentos que la unidad debe corregir')
-                ->helperText('Marque solo los que tienen observaciones: la unidad deberá cargar una nueva versión de cada uno.')
+                ->helperText('Marque solo los que tienen observaciones: el usuario deberá cargar una nueva versión de cada uno.')
                 ->options($documentos)
                 ->default($bloqueados)
                 // los bloqueados siempre se remiten (lo garantiza el servicio aunque el formulario no los envie)

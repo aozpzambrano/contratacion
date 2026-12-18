@@ -170,21 +170,10 @@ class ProcesoInfolist
                     TextEntry::make('solicitud_memorando')
                         ->label('N.° de memorando')
                         ->state(fn ($record) => $record->solicitudesPublicacion()->first()?->numero_memorando),
-                    TextEntry::make('solicitud_estado')
-                        ->label('Estado de la solicitud')
-                        ->badge()
-                        ->state(function ($record) {
-                            $s = $record->solicitudesPublicacion()->first();
-
-                            return $s?->estado === 'remitida'
-                                ? 'Remitida el '.$s->fecha_remision->setTimezone('America/Guayaquil')->format('d/m/Y H:i')
-                                : 'Devuelta a la unidad requirente';
-                        }),
                     TextEntry::make('solicitud_publicaciones')
-                        ->label('Publicaciones solicitadas (duración en horas)')
+                        ->label('Publicaciones solicitadas')
                         ->state(fn ($record) => ($s = $record->solicitudesPublicacion()->with('detalle')->first())
-                            ? $s->detalle->count().' publicación(es) — '.$s->resumenPublicaciones() : null)
-                        ->columnSpanFull(),
+                            ? $s->detalle->count().' publicación(es) — '.$s->resumenPublicaciones() : null),
                     TextEntry::make('solicitud_motivo')
                         ->label('Motivo de la devolución')
                         ->state(fn ($record) => $record->solicitudesPublicacion()->first()?->motivo_devolucion)

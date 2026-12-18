@@ -443,7 +443,7 @@ class EstadosEntregaTest extends TestCase
 
     public function test_quien_no_es_el_administrador_no_ve_la_accion_masiva(): void
     {
-        $this->actingAs($this->unidad);
+        $this->actingAs($this->analista);
         Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
             ->assertSee('CUM-X')
             ->assertDontSee('Cambiar estado');
@@ -588,5 +588,23 @@ class EstadosEntregaTest extends TestCase
             ->callTableAction('cantidad_entregada', $ids[0], ['cantidad_entregada' => 0, 'observacion' => 'No llegó nada'])
             ->assertHasNoTableActionErrors();
         $this->assertSame(0, $this->cantidadEntregada($ids[0]));
+    }
+
+    public function test_la_pestana_estados_de_entrega_exige_administrador_asignado_y_no_la_ve_la_unidad(): void
+    {
+        $proceso = $this->proceso->fresh();
+
+        $this->actingAs($this->analista);
+        $this->assertTrue(EstadosEntregaRelationManager::canViewForRecord($proceso, ViewProceso::class));
+
+        $this->actingAs($this->unidad);
+        $this->assertFalse(EstadosEntregaRelationManager::canViewForRecord($proceso, ViewProceso::class));
+        $this->assertFalse(DistribucionRelationManager::canViewForRecord($proceso, ViewProceso::class));
+
+        // sin Administrador de Contrato asignado la pestaña desaparece
+        DB::table('asignaciones_proceso')->where('proceso_id', $proceso->id)
+            ->whereIn('rol_id', DB::table('roles')->where('codigo', 'ADMIN_CONTRATO')->pluck('id'))->update(['activo' => false]);
+        $this->actingAs($this->analista);
+        $this->assertFalse(EstadosEntregaRelationManager::canViewForRecord($proceso, ViewProceso::class));
     }
 }

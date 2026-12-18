@@ -237,8 +237,8 @@ class RondasTest extends TestCase
         // Aviso: lista los procesos que quedan fuera con su estado
         $mensaje = $this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id, [$listo->id]);
         $this->assertStringContainsString('Quedan 1 proceso(s)', $mensaje);
-        $this->assertStringContainsString("N.° {$falta->id}", $mensaje);
-        $this->assertStringContainsString($falta->estadoProceso->nombre, $mensaje);
+        $this->assertStringContainsString('1 '.$falta->estadoProceso->nombre.'.', $mensaje);
+        $this->assertStringNotContainsString('N.°', $mensaje);
         $this->assertNull($this->rondas->mensajePendientes($this->ronda, $this->jefe, $listo->tipo_proceso_id, [$listo->id, $falta->id]));
 
         // Sin confirmar no se registra nada
@@ -270,7 +270,7 @@ class RondasTest extends TestCase
         $b = $this->procesoListo($this->ronda, 'Otro legalizado');
 
         $mensaje = $this->rondas->mensajePendientes($this->ronda, $this->jefe, $a->tipo_proceso_id, [$a->id]);
-        $this->assertStringContainsString("N.° {$b->id}", $mensaje);
+        $this->assertStringContainsString('1 '.$b->estadoProceso->nombre.'.', $mensaje);
         $this->assertNull($this->rondas->mensajePendientes($this->ronda, $this->jefe, $a->tipo_proceso_id, [$a->id, $b->id]));
 
         $this->actingAs($this->jefe);
@@ -448,5 +448,88 @@ class RondasTest extends TestCase
         $this->actingAs($this->jefe);
         Livewire::test(ProcesosRelationManager::class, ['ownerRecord' => $this->ronda, 'pageClass' => ViewRonda::class])
             ->assertCanSeeTableRecords([$mio, $ajeno]);
+    }
+
+    public function test_el_aviso_cuenta_los_procesos_por_estado(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $this->procesoListo($this->ronda, 'Legalizado 2');
+        $this->procesoListo($this->ronda, 'Legalizado 3');
+        $this->procesoListo($this->ronda, 'Sin remitir', false);
+
+        $mensaje = $this->rondas->mensajePendientes($this->ronda, $this->jefe, $a->tipo_proceso_id, [$a->id]);
+
+        $this->assertSame('Quedan 3 proceso(s) de este tipo y ronda sin incluir en este memorando: 1 Para legalizar, 2 Legalizado.', $mensaje);
+    }
+
+    private function publicar(Proceso $p, int $secuencia, ?string $nc = 'NC-1798194964001-2026-00461', ?string $enlace = 'https://www.compraspublicas.gob.ec/ProcesoContratacion/compras/NCO/NCORegistroDetalle.cpe?&id=abc,&op=1'): void
+    {
+        DB::table('publicaciones')->updateOrInsert(
+            ['proceso_id' => $p->id, 'ciclo' => $p->fresh()->ciclo, 'secuencia' => $secuencia],
+            ['codigo_nc' => $nc ?? ' ', 'enlace' => $enlace, 'fecha_publicacion' => '2026-12-10 17:12:00-05', 'fecha_limite' => '2026-12-14 17:12:00-05'],
+        );
+    }
+
+    public function test_la_publicacion_de_necesidad_lista_los_procesos_del_memorando(): void
+    {
+        $a = $this->procesoListo($this->ronda, 'Ácido acetilsalicílico');
+        $b = $this->procesoListo($this->ronda, 'Midazolam');
+        $solicitud = $this->registrar([$a->id, $b->id]);
+        $this->publicar($a, 1);
+        $this->publicar($b, 1);
+        $servicio = app(\App\Services\ServicioPublicacionNecesidad::class);
+
+        $d = $servicio->datos($solicitud, 1);
+        $this->assertSame([], $d['faltantes']);
+        $this->assertCount(2, $d['filas']);
+        $this->assertEqualsCanonicalizing(['Ácido acetilsalicílico', 'Midazolam'], array_column($d['filas'], 'descripcion'));
+        $this->assertSame('10/12/2026 17:12', $d['filas'][0]['inicio']);
+        $this->assertSame('14/12/2026 17:12', $d['filas'][0]['limite']);
+
+        $pdf = $servicio->generar($solicitud->fresh(), 1, $this->jefe);
+        $this->assertStringStartsWith('%PDF', $pdf);
+        $this->assertSame(1, DB::table('auditoria')->where('evento', 'ronda.publicacion_necesidad_descargada')->count());
+        $this->assertSame('AIL-RONDA-001-M_PUBLICACION_1.pdf', $servicio->nombreArchivo($solicitud, 1));
+    }
+
+    public function test_la_publicacion_de_necesidad_avisa_de_los_procesos_sin_informacion(): void
+    {
+        $a = $this->procesoListo($this->ronda, 'Completo');
+        $b = $this->procesoListo($this->ronda, 'Sin publicacion 2');
+        $c = $this->procesoListo($this->ronda, 'Sin enlace');
+        $solicitud = $this->registrar([$a->id, $b->id, $c->id]);
+        DB::table('publicaciones')->whereIn('proceso_id', [$a->id, $b->id, $c->id])->where('secuencia', 2)->delete();
+        $this->publicar($a, 2);
+        $this->publicar($c, 2, enlace: null);
+        $servicio = app(\App\Services\ServicioPublicacionNecesidad::class);
+
+        $d = $servicio->datos($solicitud, 2);
+        $this->assertCount(1, $d['filas']);
+        $this->assertCount(2, $d['faltantes']);
+        $this->assertStringContainsString('sin la publicación 2', implode(' ', $d['faltantes']));
+        $this->assertStringContainsString('falta enlace', implode(' ', $d['faltantes']));
+
+        try {
+            $servicio->generar($solicitud->fresh(), 2, $this->jefe);
+            $this->fail('Debio avisar de los procesos pendientes');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Aún no está registrada la información de la publicación 2', $e->getMessage());
+        }
+        // solo el jefe, y solo publicaciones pedidas en el memorando
+        $this->expectException(DomainException::class);
+        $servicio->generar($solicitud->fresh(), 1, $this->analista);
+    }
+
+    public function test_el_boton_publicacion_de_necesidad_es_del_jefe_y_exige_memorando(): void
+    {
+        $a = $this->procesoListo($this->ronda);
+        $this->actingAs($this->jefe);
+        Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])->assertActionHidden('publicacion_necesidad');
+
+        $this->registrar([$a->id]);
+        Livewire::test(ViewRonda::class, ['record' => $this->ronda->getKey()])->assertActionVisible('publicacion_necesidad');
+
+        $this->actingAs($this->analista);
+        $this->assertFalse(app(\App\Services\ServicioPublicacionNecesidad::class)->puedeDescargar($this->ronda, $this->analista));
     }
 }

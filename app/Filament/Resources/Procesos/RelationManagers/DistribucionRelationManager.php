@@ -31,9 +31,13 @@ class DistribucionRelationManager extends RelationManager
 
     protected static bool $isLazy = false;
 
-    /** La pestaña aparece cuando ya se cargó el distributivo (Excel) de algún ítem del proceso. */
+    /** La pestaña aparece cuando ya se cargó el distributivo (Excel) de algún ítem del proceso; la Unidad Requirente no la ve. */
     public static function canViewForRecord(\Illuminate\Database\Eloquent\Model $ownerRecord, string $pageClass): bool
     {
+        if (auth()->user()?->tieneRol('UNIDAD_REQUIRENTE')) {
+            return false;
+        }
+
         return \Illuminate\Support\Facades\DB::table('distribuciones')->where('proceso_id', $ownerRecord->getKey())->exists();
     }
 
@@ -54,9 +58,6 @@ class DistribucionRelationManager extends RelationManager
                 TextColumn::make('cum')->label('CUM/CUDIM'),
                 TextColumn::make('descripcion')->label('Ítem')->wrap()->limit(80),
                 TextColumn::make('cantidad')->label('Cantidad del ítem')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
-                TextColumn::make('estado_distribucion')->label('Distribución')->badge()
-                    ->state(fn (ProcesoItem $record) => $record->distribucion ? 'Generada' : 'Sin distribución')
-                    ->color(fn (string $state) => $state === 'Generada' ? 'success' : 'gray'),
                 TextColumn::make('distribucion.total_establecimientos')->label('Establecimientos')->placeholder('-')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
                 TextColumn::make('distribucion.numero_entregas')->label('Entregas (parciales)')->placeholder('-'),
                 TextColumn::make('avance')->label('Avance de entregas')
@@ -75,7 +76,6 @@ class DistribucionRelationManager extends RelationManager
                 TextColumn::make('liberado')->label('Estado del ítem')->badge()->visible(fn () => ServicioEstadosEntrega::liberacionHabilitada())
                     ->state(fn (ProcesoItem $record) => app(ServicioEstadosEntrega::class)->estadoItem((int) $record->id) === 'LIBERADO' ? 'Liberado' : '-')
                     ->color(fn (string $state) => $state === 'Liberado' ? 'success' : 'gray'),
-                TextColumn::make('distribucion.documento.titulo')->label('Archivo')->placeholder('-')->wrap()->limit(40),
             ])
             ->recordActions([
                 Action::make('detalle')

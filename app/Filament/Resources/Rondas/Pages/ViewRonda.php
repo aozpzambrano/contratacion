@@ -29,8 +29,56 @@ class ViewRonda extends ViewRecord
     {
         return [
             $this->accionRegistrarSolicitud(),
+            $this->accionPublicacionNecesidad(),
             EditAction::make(),
         ];
+    }
+
+    /** Descarga el PDF «Publicación de Necesidad» de un memorando: los procesos con NC, enlace y fechas de la publicación elegida. */
+    private function accionPublicacionNecesidad(): Action
+    {
+        /** @var Ronda $ronda */
+        $ronda = $this->getRecord();
+        $servicio = app(\App\Services\ServicioPublicacionNecesidad::class);
+        $usuario = auth()->user();
+        $memorandos = $servicio->memorandos($ronda);
+
+        return Action::make('publicacion_necesidad')
+            ->label('Publicación de Necesidad')
+            ->icon('heroicon-o-document-arrow-down')
+            ->visible(fn () => $servicio->puedeDescargar($ronda, $usuario))
+            ->modalHeading('Publicación de Necesidad')
+            ->modalDescription('Descarga el PDF con los procesos del memorando: proceso, descripción, NC, enlace, fecha de inicio y fecha límite de la publicación elegida.')
+            ->modalSubmitActionLabel('Descargar')
+            ->schema([
+                Select::make('solicitud_id')
+                    ->label('Memorando')
+                    ->options($memorandos)
+                    ->default(array_key_first($memorandos))
+                    ->live()
+                    ->required(),
+                Select::make('publicacion')
+                    ->label('Publicación')
+                    ->options(fn (Get $get) => $get('solicitud_id')
+                        ? $servicio->publicaciones($ronda->solicitudes()->with('detalle')->findOrFail((int) $get('solicitud_id')))
+                        : [])
+                    ->default(1)
+                    ->required(),
+            ])
+            ->action(function (array $data) use ($ronda, $servicio, $usuario) {
+                $solicitud = $ronda->solicitudes()->with('detalle')->findOrFail((int) $data['solicitud_id']);
+                try {
+                    $pdf = $servicio->generar($solicitud, (int) $data['publicacion'], $usuario);
+                } catch (DomainException $e) {
+                    Notification::make()->title('No se puede descargar la publicación de necesidad')->body($e->getMessage())->danger()->persistent()->send();
+
+                    return null;
+                }
+
+                return response()->streamDownload(function () use ($pdf) {
+                    echo $pdf;
+                }, $servicio->nombreArchivo($solicitud, (int) $data['publicacion']), ['Content-Type' => 'application/pdf']);
+            });
     }
 
     /** El jefe de la unidad requirente registra UNA vez el memorando de un tipo de proceso para varios procesos de la ronda. */
@@ -59,11 +107,11 @@ class ViewRonda extends ViewRecord
                 ->required(),
             CheckboxList::make('procesos')
                 ->label('Procesos que incluye el memorando')
-                ->helperText('Marque los procesos que corresponden a este memorando. Solo aparecen los que la unidad ya remitió con sus documentos legalizados («Legalizado»); los demás procesos de la ronda siguen pendientes y se incluyen en otro memorando cuando estén legalizados.')
+                ->helperText('Marque los procesos que corresponden a este memorando. Solo aparecen los que la unidad ya remitió con sus documentos legalizados.')
                 ->live()
                 ->options(fn (Get $get) => $get('tipo_proceso_id')
                     ? $servicio->elegibles($ronda, $usuario, (int) $get('tipo_proceso_id'))
-                        ->mapWithKeys(fn ($p) => [$p->id => 'N.° '.$p->id.' — '.($p->codigo ?: 'sin código').' — '.\Illuminate\Support\Str::limit((string) $p->objeto_contratacion, 80)])->all()
+                        ->mapWithKeys(fn ($p) => [$p->id => \Illuminate\Support\Str::limit((string) $p->objeto_contratacion, 120)])->all()
                     : [])
                 ->default(fn () => ($tipo = array_key_first($servicio->tiposElegibles($ronda, $usuario)))
                     ? $servicio->elegibles($ronda, $usuario, (int) $tipo)->pluck('id')->map(fn ($id) => (string) $id)->all()
@@ -112,7 +160,7 @@ class ViewRonda extends ViewRecord
             ->icon('heroicon-o-document-text')
             ->visible(fn () => $servicio->puedeRegistrar($this->getRecord(), auth()->user()))
             ->modalHeading('Registrar memorando de solicitud de publicación')
-            ->modalDescription('Elija los procesos que corresponden al memorando: cada uno queda con su memorando, su número y sus publicaciones. Si quedan procesos de la ronda en otros estados, se le avisará y deberá confirmarlo. La unidad requirente no carga el memorando.')
+            ->modalDescription('Elija los procesos que corresponden al memorando de solicitud de publicación: cada proceso registra memorando, número y sus publicaciones.')
             ->modalSubmitActionLabel('Registrar')
             ->schema($campos)
             ->action(function (array $data) {

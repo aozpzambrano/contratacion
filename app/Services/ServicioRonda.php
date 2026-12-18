@@ -98,11 +98,12 @@ class ServicioRonda
         if ($fuera->isEmpty()) {
             return null;
         }
-        $detalle = $fuera->take(8)->map(fn (Proceso $p) => "N.° {$p->id} ({$p->estadoProceso->nombre})")->implode(', ')
-            .($fuera->count() > 8 ? ' y '.($fuera->count() - 8).' más' : '');
+        // cantidad por estado, en el orden del flujo
+        $detalle = $fuera->groupBy(fn (Proceso $p) => $p->estadoProceso->nombre)
+            ->sortBy(fn ($grupo) => $grupo->first()->estadoProceso->orden)
+            ->map(fn ($grupo, string $estado) => $grupo->count().' '.$estado)->implode(', ');
 
-        return 'Quedan '.$fuera->count().' proceso(s) de esta ronda y tipo sin incluir en este memorando: '.$detalle.'. '
-            .'Seguirán pendientes y se podrán incluir en otro memorando cuando estén «Legalizado».';
+        return 'Quedan '.$fuera->count().' proceso(s) de este tipo y ronda sin incluir en este memorando: '.$detalle.'.';
     }
 
     /** Tipos de proceso con procesos de la ronda sin memorando para el usuario (id => nombre). */

@@ -30,6 +30,16 @@ class MenuUnidadRequirenteTest extends TestCase
         $this->get(EstablecimientoResource::getUrl('index'))->assertForbidden();
     }
 
+    public function test_el_analista_de_compras_tampoco_ve_ni_entra_a_rondas_y_establecimientos(): void
+    {
+        $this->actingAs(User::factory()->conRoles('COMPRAS_ANALISTA')->create());
+
+        $this->assertFalse(RondaResource::shouldRegisterNavigation());
+        $this->assertFalse(EstablecimientoResource::shouldRegisterNavigation());
+        $this->get(RondaResource::getUrl('index'))->assertForbidden();
+        $this->get(EstablecimientoResource::getUrl('index'))->assertForbidden();
+    }
+
     public function test_los_demas_roles_siguen_viendo_sus_modulos(): void
     {
         $this->actingAs(User::factory()->conRoles('ADMIN')->create());

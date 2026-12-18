@@ -192,7 +192,7 @@ class EstablecimientosTest extends TestCase
         $this->actingAs(User::factory()->conRoles('UNIDAD_REQUIRENTE')->create());
         $this->get(EstablecimientoResource::getUrl())->assertForbidden();
 
-        $this->actingAs(User::factory()->conRoles('COMPRAS_ANALISTA')->create());
+        $this->actingAs(User::factory()->conRoles('COMPRAS_JEFE')->create());
         Livewire::test(ListEstablecimientos::class)
             ->assertCanSeeTableRecords(Establecimiento::all())
             ->assertActionHidden('importar');
