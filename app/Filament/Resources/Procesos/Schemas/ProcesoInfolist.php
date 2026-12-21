@@ -106,6 +106,8 @@ class ProcesoInfolist
                             ->visible(fn ($record) => $record->ordenCompra !== null),
                         TextEntry::make('ordenCompra.grupo')->label('Grupo')->placeholder('-')
                             ->visible(fn ($record) => $record->ordenCompra !== null),
+                        TextEntry::make('ordenCompra.plazo_dias')->label('Plazo (días)')->placeholder('-')
+                            ->visible(fn ($record) => $record->ordenCompra !== null),
                         TextEntry::make('ordenCompra.abogado.name')->label('Abogado')->placeholder('-')
                             ->visible(fn ($record) => $record->ordenCompra !== null),
                         TextEntry::make('ordenCompra.compromiso_presupuestario')->label('Compromiso presupuestario')

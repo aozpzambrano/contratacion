@@ -14,7 +14,8 @@
     table.datos th { background: #1f4e78; color: #fff; font-size: 9pt; text-align: left; padding: 5pt 4pt; border: 0.6pt solid #000; }
     table.datos td { border: 0.6pt solid #000; padding: 5pt 4pt; vertical-align: middle; font-size: 8pt; text-align: center; }
     table.datos tr { page-break-inside: avoid; }
-    a { color: #0563c1; text-decoration: underline; font-size: 7pt; }
+    a { color: #0563c1; text-decoration: underline; font-size: 6.5pt; }
+    td.enlace { overflow: hidden; word-wrap: break-word; }
     .nota { margin-top: 30pt; font-size: 8pt; font-weight: bold; }
 </style>
 </head>
@@ -26,7 +27,7 @@
 
 <table class="datos">
     <colgroup>
-        <col style="width: 15%"><col style="width: 19%"><col style="width: 14%"><col style="width: 29%"><col style="width: 11%"><col style="width: 12%">
+        <col style="width: 14%"><col style="width: 18%"><col style="width: 14%"><col style="width: 32%"><col style="width: 11%"><col style="width: 11%">
     </colgroup>
     <thead>
         <tr>
@@ -44,7 +45,7 @@
             <td>{{ $f['proceso'] }}</td>
             <td>{{ $f['descripcion'] }}</td>
             <td>{{ $f['nc'] }}</td>
-            <td><a href="{{ $f['enlace'] }}">{!! implode('<br>', array_map('e', mb_str_split($f['enlace'], 34))) !!}</a></td>
+            <td class="enlace"><a href="{{ $f['enlace'] }}">{!! implode('<br>', array_map('e', mb_str_split($f['enlace'], 26))) !!}</a></td>
             <td>{{ $f['inicio'] }}</td>
             <td>{{ $f['limite'] }}</td>
         </tr>

@@ -9,7 +9,7 @@ class ActualizarEntregasEntregadas extends Command
 {
     protected $signature = 'entregas:actualizar-entregadas';
 
-    protected $description = 'Pasa a «Entregado» las entregas «En tránsito» cuya fecha de entrega ya llegó (desde las 12:00 del día de la entrega)';
+    protected $description = 'Pasa a «Entregado» las entregas «En tránsito» cuya fecha de entrega ya llegó (a las 23:59 del día de la entrega)';
 
     public function handle(ServicioEstadosEntrega $estados): int
     {

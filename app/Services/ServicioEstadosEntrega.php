@@ -140,11 +140,11 @@ class ServicioEstadosEntrega
 
     public const ZONA_HORARIA = 'America/Guayaquil';
 
-    /** Hora local (24 h) a partir de la cual, el dia de la fecha de entrega, la entrega pasa sola a «Entregado». */
-    public const HORA_ENTREGA_AUTOMATICA = 12;
+    /** Hora local (HH:MM, 24 h) a partir de la cual, el dia de la fecha de entrega, la entrega pasa sola a «Entregado». */
+    public const HORA_ENTREGA_AUTOMATICA = '23:59';
 
     /**
-     * Pasa a «Entregado» las entregas «En transito» cuya fecha de entrega ya llego: el dia de la fecha, desde las 12:00 (hora de
+     * Pasa a «Entregado» las entregas «En transito» cuya fecha de entrega ya llego: el dia de la fecha, desde las 23:59 (hora de
      * Ecuador), o antes si la fecha ya paso. La fecha real queda igual a la fecha de entrega programada; el historial anota que fue
      * automatico (sin usuario). El Administrador puede corregir la fecha real con una observacion (corregirFechaReal).
      *
@@ -154,7 +154,8 @@ class ServicioEstadosEntrega
     {
         $ahora = ($ahora ?? now())->copy()->setTimezone(self::ZONA_HORARIA);
         $hoy = $ahora->toDateString();
-        $pasoLaHora = $ahora->hour >= self::HORA_ENTREGA_AUTOMATICA;
+        [$h, $m] = array_map('intval', explode(':', self::HORA_ENTREGA_AUTOMATICA));
+        $pasoLaHora = $ahora->hour * 60 + $ahora->minute >= $h * 60 + $m;
 
         return DB::transaction(function () use ($hoy, $pasoLaHora) {
             $filas = DB::table('distribucion_parciales')

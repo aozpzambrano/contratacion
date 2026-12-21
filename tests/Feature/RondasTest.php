@@ -450,6 +450,21 @@ class RondasTest extends TestCase
             ->assertCanSeeTableRecords([$mio, $ajeno]);
     }
 
+    public function test_el_filtro_por_memorando_muestra_solo_sus_procesos(): void
+    {
+        $a = $this->procesoListo($this->ronda, 'Con memorando');
+        $b = $this->procesoListo($this->ronda, 'Sin memorando');
+        $this->rondas->registrarSolicitud($this->ronda, $a->tipo_proceso_id, $this->jefe, [$a->id], $this->pdfTemporal('memorando.pdf'), 'AIL-RONDA-001-M', [24, 48], true);
+        $numero = DB::table('solicitudes_publicacion_ronda')->value('numero_memorando');
+
+        $this->actingAs($this->jefe);
+        Livewire::test(ProcesosRelationManager::class, ['ownerRecord' => $this->ronda, 'pageClass' => ViewRonda::class])
+            ->assertCanSeeTableRecords([$a, $b])
+            ->filterTable('numero_memorando', $numero)
+            ->assertCanSeeTableRecords([$a])
+            ->assertCanNotSeeTableRecords([$b]);
+    }
+
     public function test_el_aviso_cuenta_los_procesos_por_estado(): void
     {
         $a = $this->procesoListo($this->ronda);

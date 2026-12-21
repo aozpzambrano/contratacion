@@ -155,11 +155,26 @@ class ServicioExpedientePublicacion
             return $this->esAdministradorConExpediente($proceso, $usuario);
         }
 
+        // El rol Contractual exporta el expediente completo de los procesos que ve
+        if ($this->esContractualConExpediente($proceso, $usuario)) {
+            return true;
+        }
+
         return $usuario->activo
             && $usuario->tieneRol('UNIDAD_REQUIRENTE')
             && $usuario->tienePermiso('expedientes.descargar')
             && $this->documentos->puedeVerProceso($proceso, $usuario)
             && $proceso->estadoProceso?->codigo === 'LEGALIZADO';
+    }
+
+    /** Rol Contractual (solo): exporta el expediente completo de los procesos que puede ver. */
+    private function esContractualConExpediente(Proceso $proceso, User $usuario): bool
+    {
+        return $usuario->activo
+            && $usuario->tieneRol('CONTRACTUAL')
+            && ! $usuario->tieneRol('COMPRAS_JEFE') && ! $usuario->tieneRol('COMPRAS_ANALISTA')
+            && $usuario->tienePermiso('expedientes.descargar')
+            && $this->documentos->puedeVerProceso($proceso, $usuario);
     }
 
     /** Administrador de Contrato asignado al proceso, en un estado de la ejecucion contractual o posterior. */
@@ -185,7 +200,7 @@ class ServicioExpedientePublicacion
         $items = collect();
         // con las ofertas en el expediente, la Necesidad finalizada de cada publicacion ya va dentro de ellas
         // el expediente es completo para quien lo genera: el Administrador de Contrato asignado lleva tambien las ofertas y los fijos
-        $completo = $usuario !== null && $this->esAdministradorConExpediente($proceso, $usuario);
+        $completo = $usuario !== null && ($this->esAdministradorConExpediente($proceso, $usuario) || $this->esContractualConExpediente($proceso, $usuario));
         $conOfertas = $usuario === null ? $this->tieneOfertas($proceso)
             : ($completo ? $proceso->publicaciones()->whereNotNull('ofertas_registradas_en')->exists() : $this->ofertas->puedeDescargarTodas($proceso, $usuario));
         $conPublicacion = $proceso->publicaciones()->exists();
@@ -216,7 +231,7 @@ class ServicioExpedientePublicacion
         }
 
         if ($conOfertas && $this->tieneOfertas($proceso)) {
-            $items->push($this->opcion('ofertas', 'Ofertas recibidas (como «Descargar ofertas (ZIP)»)', self::FASE_PRECONTRACTUAL, self::F09, 'OFERTAS'));
+            $items->push($this->opcion('ofertas', 'Ofertas recibidas', self::FASE_PRECONTRACTUAL, self::F09, 'OFERTAS'));
         }
 
         // los documentos fijos son solo para Compras (sin usuario se listan todos): van en la raiz de la Fase Preparatoria
@@ -332,7 +347,7 @@ class ServicioExpedientePublicacion
             foreach ($deFase->groupBy(fn ($o) => $o['carpeta'] ?? '') as $carpeta => $deCarpeta) {
                 $carpetas[] = [
                     'campo' => 'carpeta_'.$n++,
-                    'titulo' => $carpeta === '' ? 'Documentos de la fase (raíz)' : $carpeta,
+                    'titulo' => $carpeta === '' ? 'Documentos de la fase' : $carpeta,
                     'opciones' => $deCarpeta->pluck('etiqueta', 'clave')->all(),
                 ];
             }

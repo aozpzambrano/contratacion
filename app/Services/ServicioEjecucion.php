@@ -108,6 +108,28 @@ class ServicioEjecucion
         DB::table('cierres_contrato')->updateOrInsert(['proceso_id' => $proceso->id], $d + [
             'registrado_por' => $usuario->id, 'created_at' => now(), 'updated_at' => now(),
         ]);
+        if (! empty($d['solicita_pago'])) {
+            $this->marcarPagado($proceso, $usuario, $d);
+        }
+    }
+
+    /** Con la solicitud de pago / envio de expediente (Si) el tramite de pago pasa de Pendiente o En tramite a Pagado. Con No no cambia. */
+    private function marcarPagado(Proceso $proceso, User $usuario, array $d): void
+    {
+        $orden = DB::table('ordenes_compra')->where('proceso_id', $proceso->id)->whereIn('tramite_pago_estado', ['PENDIENTE', 'EN_TRAMITE'])->first();
+        if ($orden === null) {
+            return;
+        }
+        $fecha = \Illuminate\Support\Carbon::parse($d['fecha_solicitud_pago'])->format('d/m/Y');
+        $observacion = "Solicitud de pago / envío de expediente: memorando {$d['numero_memorando_pago']} del {$fecha}.";
+        DB::table('ordenes_compra')->where('id', $orden->id)->update([
+            'tramite_pago_estado' => 'PAGADO', 'tramite_pago_observacion' => $observacion, 'updated_at' => DB::raw('now()'),
+        ]);
+        DB::table('auditoria')->insert([
+            'user_id' => $usuario->id, 'evento' => 'orden_compra.tramite_pago_pagado', 'entidad' => 'ordenes_compra', 'entidad_id' => $orden->id,
+            'valores_anteriores' => json_encode(['tramite_pago_estado' => $orden->tramite_pago_estado, 'tramite_pago_observacion' => $orden->tramite_pago_observacion]),
+            'valores_nuevos' => json_encode(['tramite_pago_estado' => 'PAGADO', 'tramite_pago_observacion' => $observacion]),
+        ]);
     }
 
     public function datosCierre(Proceso $proceso): ?object

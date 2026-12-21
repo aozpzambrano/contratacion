@@ -1894,7 +1894,7 @@ class OfertasTest extends TestCase
         $this->assertContains('Otros documentos', $carpetas('Fase Preparatoria'));
         $this->assertSame(
             ['09. Publicación para la recepción de ofertas', '10. Revisión y recomendación de selección', '11. POA', '12. PAC',
-                '13. Certificación Presupuestaria', '14. Autorización del gasto e inicio del procedimiento', 'Documentos de la fase (raíz)', 'Otros documentos'],
+                '13. Certificación Presupuestaria', '14. Autorización del gasto e inicio del procedimiento', 'Documentos de la fase', 'Otros documentos'],
             $carpetas('Fase Precontractual')
         );
 

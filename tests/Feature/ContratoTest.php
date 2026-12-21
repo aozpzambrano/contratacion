@@ -198,12 +198,12 @@ class ContratoTest extends TestCase
         $ver()->assertActionVisible('transicion_remitir_designacion_administrador')
             ->callAction('transicion_remitir_designacion_administrador', [])
             ->assertHasActionErrors(['numero_orden_compra' => 'required', 'fecha_orden_compra' => 'required', 'contrato' => 'required',
-                'grupo' => 'required', 'abogado_id' => 'required', 'compromiso_presupuestario' => 'required']);
+                'plazo_dias' => 'required']);
         $this->assertSame('GENERACION_ORDEN_COMPRA', $p->fresh()->estadoProceso->codigo);
 
         $ver()->callAction('transicion_remitir_designacion_administrador', [
             'numero_orden_compra' => 'OC-AILEP-2026-001', 'fecha_orden_compra' => '2026-12-01',
-            'grupo' => 3, 'abogado_id' => $this->abogado->id, 'compromiso_presupuestario' => 'NO',
+            'plazo_dias' => 45, 'grupo' => 3, 'abogado_id' => $this->abogado->id, 'compromiso_presupuestario' => 'NO',
             'contrato' => [$archivo[0]], 'nombre_contrato' => [$archivo[0] => $archivo[1]],
         ])->assertHasNoActionErrors();
         $this->assertSame('ASIGNACION_ADMINISTRADOR', $p->fresh()->estadoProceso->codigo);
@@ -211,6 +211,7 @@ class ContratoTest extends TestCase
         $this->assertSame('OC-AILEP-2026-001', $orden->numero);
         $this->assertSame('2026-12-01', $orden->fecha_orden->toDateString());
         $this->assertSame(3, $orden->grupo);
+        $this->assertSame(45, (int) $orden->plazo_dias);
         $this->assertSame($this->abogado->id, (int) $orden->abogado_id);
         $this->assertFalse($orden->compromiso_presupuestario);
     }

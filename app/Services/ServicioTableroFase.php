@@ -238,6 +238,10 @@ class ServicioTableroFase
         $columnas = ['p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'p.categoria_producto as categoria', 'r.nombre as ronda',
             'oc.numero as numero_orden', 'oc.fecha_orden', 'oc.oferta_id', 'oc.administrador_nombre as administrador', 'pr.razon_social as proveedor',
             'e.codigo as estado_codigo', 'e.nombre as estado', 'oc.multas_estado', 'oc.suspension_estado',
+            'oc.multas_observacion', 'oc.suspension_observacion', 'oc.tramite_pago_estado', 'oc.grupo', 'oc.plazo_dias', 'oc.compromiso_presupuestario',
+            'ab.name as abogado',
+            DB::raw('(select min(en.fecha_maxima) from entregas en where en.proceso_id = p.id) as fecha_primera_entrega'),
+            DB::raw('(select max(en.fecha_maxima) from entregas en where en.proceso_id = p.id) as fecha_ultima_entrega'),
             DB::raw($this->totalSql().' as total'),
             DB::raw('(select count(*) from entregas en where en.proceso_id = p.id) as plan_entregas'),
             DB::raw('coalesce(a.total, 0) as entregas_total'), DB::raw('coalesce(a.realizadas, 0) as entregas_realizadas'),
@@ -252,6 +256,7 @@ class ServicioTableroFase
                 where dc.proceso_id = p.id and dc.deleted_at is null and ed.codigo = 'LEGALIZADO' and t.codigo in ({$docs})) as documentos_presentes")];
 
         return $this->base($usuario, self::CONTRACTUAL, $filtros)
+            ->leftJoin('users as ab', 'ab.id', '=', 'oc.abogado_id')
             ->leftJoinSub(
                 DB::table('distribucion_parciales as dp')->selectRaw("dp.proceso_id, count(*) as total,
                     count(*) filter (where dp.estado in ('ENTREGADO','LIBERADO')) as realizadas,
@@ -283,6 +288,17 @@ class ServicioTableroFase
             $presentes = array_filter(explode(',', (string) $f->documentos_presentes));
             $f->documentos_faltantes = array_values(array_diff_key(self::DOCUMENTOS_CONTRACTUALES, array_flip($presentes)));
             $f->expediente_completo = $f->documentos_faltantes === [];
+            // plazo: el que registro Contractual; si no hay, dias entre la orden de compra y la ultima fecha maxima del plan de entregas
+            $f->plazo = $f->plazo_dias !== null ? (int) $f->plazo_dias
+                : ($f->fecha_ultima_entrega !== null ? (int) \Illuminate\Support\Carbon::parse($f->fecha_orden)->startOfDay()->diffInDays(\Illuminate\Support\Carbon::parse($f->fecha_ultima_entrega)->startOfDay(), false) : null);
+            if ($f->plazo !== null && $f->plazo < 1) {
+                $f->plazo = null;
+            }
+            // entrega parcial: solo si el plan tiene mas de una entrega (la primera); la definitiva es la ultima
+            $f->entrega_parcial = (int) $f->plan_entregas > 1 ? $f->fecha_primera_entrega : null;
+            $f->entrega_definitiva = $f->fecha_ultima_entrega;
+            $f->compromiso = $f->compromiso_presupuestario === null ? '—' : ($f->compromiso_presupuestario ? 'Sí' : 'No');
+            $f->observacion = $this->observacionContrato($f);
             $f->cierre_soce = match ($f->estado_codigo) {
                 'CERRADO_SOCE' => 'Cerrado en SOCE',
                 'PENDIENTE_CIERRE_SOCE' => 'Pendiente de cierre en SOCE',
@@ -293,21 +309,41 @@ class ServicioTableroFase
         });
     }
 
+    /** Multas, suspension y tramite de pago (este solo si ya salio de Pendiente), con su observacion. */
+    private function observacionContrato(object $f): string
+    {
+        $partes = [];
+        foreach ([['Multas', 'multas', $f->multas_estado, $f->multas_observacion, 'NO_APLICA'], ['Suspensión', 'suspension', $f->suspension_estado, $f->suspension_observacion, 'NO_APLICA']] as [$titulo, $campo, $estado, $obs, $inicial]) {
+            if ($estado !== $inicial) {
+                $partes[] = $titulo.': '.mb_strtolower(ServicioDatosOrden::SEGUIMIENTO[$campo][2][$estado] ?? $estado).($obs ? ' — '.$obs : '');
+            }
+        }
+        if ($f->tramite_pago_estado !== 'PENDIENTE') {
+            $partes[] = 'Trámite de pago: '.mb_strtolower(ServicioDatosOrden::SEGUIMIENTO['tramite_pago'][2][$f->tramite_pago_estado] ?? $f->tramite_pago_estado);
+        }
+
+        return implode(' | ', $partes);
+    }
+
     /** Matriz para exportar: una fila por contrato. */
     private function filasMatriz(User $usuario, array $filtros): array
     {
         $liberacion = ServicioEstadosEntrega::liberacionHabilitada();
         $filas = [array_merge(
-            ['Objeto de la contratación', 'Código del proceso', 'CUM/CUDIM', 'Número de la orden de compra', 'Fecha de la orden de compra', 'Proveedor', 'Administrador de contrato',
-                'Cantidad total', 'Precio unitario', 'Total', 'Estado del proceso', 'Entregas planificadas', 'Entregas realizadas'],
+            ['#', 'NRO. CONTRATO/OC', 'DESCRIPCIÓN', 'PLAZO', 'ENTREGA PARCIAL', 'ENTREGA DEFINITIVA', 'CANTIDAD TOTAL', 'VALOR TOTAL ADJUDICADO', 'ADMINISTRADOR DEL CONTRATO',
+                'CONTRATISTA', 'GRUPO', 'ABOGADO', 'OBSERVACION', 'COMPROMISO PRESUPUESTARIO', 'CONVENIOS (RONDA)',
+                'Código del proceso', 'CUM/CUDIM', 'Fecha de la orden de compra', 'Precio unitario', 'Estado del proceso', 'Entregas planificadas', 'Entregas realizadas'],
             $liberacion ? ['Entregas liberadas'] : [],
             ['Entregas entregadas', 'Entregas en tránsito', 'Entregas por recibir', 'Entregas con novedad', '% de unidades entregadas', 'Multas', 'Suspensión',
                 'Establecimientos', 'Con visita in situ', 'Expediente contractual completo', 'Documentos que faltan', 'Cierre SOCE'],
         )];
+        $n = 0;
         foreach ($this->decorarMatriz($this->consultaMatriz($usuario, $filtros)->get()) as $p) {
+            $fmt = fn (?string $f) => $f ? \Illuminate\Support\Carbon::parse($f)->format('d/m/Y') : null;
             $filas[] = array_merge(
-                [$p->objeto, $p->codigo, $p->cums, $p->numero_orden, $p->fecha_orden, $p->proveedor, $p->administrador, $p->cantidad, $p->precio, (float) $p->total, $p->estado,
-                    (int) $p->entregas_total, (int) $p->entregas_realizadas],
+                [++$n, $p->numero_orden, $p->objeto, $p->plazo, $fmt($p->entrega_parcial), $fmt($p->entrega_definitiva), $p->cantidad, (float) $p->total, $p->administrador,
+                    $p->proveedor, $p->grupo, $p->abogado, $p->observacion, $p->compromiso, $p->ronda,
+                    $p->codigo, $p->cums, $fmt($p->fecha_orden), $p->precio, $p->estado, (int) $p->plan_entregas, (int) $p->entregas_realizadas],
                 $liberacion ? [(int) $p->entregas_liberadas] : [],
                 [(int) $p->entregas_entregadas, (int) $p->entregas_en_transito, (int) $p->entregas_por_recibir, (int) $p->entregas_novedad, $p->avance, $p->multas, $p->suspension,
                     (int) $p->establecimientos, (int) $p->visitados, $p->expediente_completo ? 'Sí' : 'No', implode('; ', $p->documentos_faltantes), $p->cierre_soce],

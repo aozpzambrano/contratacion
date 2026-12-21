@@ -63,7 +63,7 @@ class ServicioContrato
      * @param  array{0: string, 1: string}  $archivo  [ruta temporal, nombre original]
      * @param  string|null  $numeroOrden  numero de la orden de compra (obligatorio)
      * @param  string|null  $fechaOrden  fecha de la orden de compra (Y-m-d): obligatoria y no posterior a hoy
-     * @param  array{grupo?: mixed, abogado_id?: mixed, compromiso_presupuestario?: mixed}  $datos  grupo (1, 2, 3...), abogado (usuario con rol ABOGADO) y compromiso presupuestario (Si/No): obligatorios
+     * @param  array{grupo?: mixed, abogado_id?: mixed, compromiso_presupuestario?: mixed}  $datos  grupo (1, 2, 3...), abogado (usuario con rol ABOGADO) y compromiso presupuestario (Si/No): opcionales, se completan despues (Administrador de Contrato o Administrador de datos)
      */
     public function legalizar(Proceso $proceso, User $usuario, array $archivo, ?string $numeroOrden = null, ?string $fechaOrden = null, array $datos = []): void
     {
@@ -74,7 +74,7 @@ class ServicioContrato
                 ?? throw new DomainException('No puede suscribir y legalizar este proceso en este momento.');
             $numero = $this->validarNumeroOrden($numeroOrden);
             $fecha = $this->validarFechaOrden($fechaOrden);
-            $datosOrden = app(ServicioDatosOrden::class)->validarDatos($datos);
+            $datosOrden = app(ServicioDatosOrden::class)->validarDatos($datos) + ['plazo_dias' => app(ServicioDatosOrden::class)->validarPlazo($datos['plazo_dias'] ?? null)];
             $this->validarPdf($temporal, (string) ($archivo[1] ?? ''), 'el contrato u orden de compra legalizada');
             $oferta = $this->ofertaSeleccionada($proceso);
 

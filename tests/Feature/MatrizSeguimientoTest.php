@@ -167,4 +167,51 @@ class MatrizSeguimientoTest extends TestCase
         $zip->close();
         @unlink($ruta);
     }
+
+    public function test_las_columnas_del_jefe_traen_plazo_fechas_grupo_abogado_y_ronda(): void
+    {
+        $abogado = User::factory()->conRoles('ABOGADO')->create(['name' => 'Abogada Matriz']);
+        $ronda = DB::table('rondas_contratacion')->insertGetId(['nombre' => 'Ronda 2026-1', 'anio' => 2026]);
+        DB::table('procesos')->where('id', $this->proceso->id)->update(['ronda_id' => $ronda]);
+        DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->update([
+            'grupo' => 8, 'abogado_id' => $abogado->id, 'compromiso_presupuestario' => true, 'administrador_nombre' => 'Jaime Tello',
+        ]);
+        $f = $this->fila();
+
+        // sin plazo registrado: dias entre la orden (01/12) y la ultima entrega del plan (29/12)
+        $this->assertSame(28, $f->plazo);
+        $this->assertSame('2026-12-12', $f->entrega_parcial);
+        $this->assertSame('2026-12-29', $f->entrega_definitiva);
+        $this->assertSame(8, (int) $f->grupo);
+        $this->assertSame('Abogada Matriz', $f->abogado);
+        $this->assertSame('Sí', $f->compromiso);
+        $this->assertSame('Ronda 2026-1', $f->ronda);
+        $this->assertSame('', $f->observacion);
+
+        // con plazo registrado manda el registrado
+        DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->update(['plazo_dias' => 45]);
+        $this->assertSame(45, $this->fila()->plazo);
+    }
+
+    public function test_la_observacion_resume_multas_suspension_y_pago_si_ya_se_registraron(): void
+    {
+        DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->update([
+            'multas_estado' => 'APLICADA', 'multas_observacion' => 'Multa 1 de dic.', 'tramite_pago_estado' => 'EN_TRAMITE', 'tramite_pago_observacion' => 'Memorando enviado',
+        ]);
+        $obs = $this->fila()->observacion;
+        $this->assertStringContainsString('Multas: aplicada — Multa 1 de dic.', $obs);
+        $this->assertStringContainsString('Trámite de pago: en trámite', $obs);
+        $this->assertStringNotContainsString('Suspensión', $obs);
+    }
+
+    public function test_el_excel_trae_las_columnas_del_jefe_en_su_orden(): void
+    {
+        $filas = app(ServicioTableroFase::class)->filasExportacion($this->gerente, 'contractual', ['modo' => 'matriz']);
+        $this->assertSame(['#', 'NRO. CONTRATO/OC', 'DESCRIPCIÓN', 'PLAZO', 'ENTREGA PARCIAL', 'ENTREGA DEFINITIVA', 'CANTIDAD TOTAL', 'VALOR TOTAL ADJUDICADO',
+            'ADMINISTRADOR DEL CONTRATO', 'CONTRATISTA', 'GRUPO', 'ABOGADO', 'OBSERVACION', 'COMPROMISO PRESUPUESTARIO', 'CONVENIOS (RONDA)'], array_slice($filas[0], 0, 15));
+        $this->assertSame(1, $filas[1][0]);
+        $this->assertSame('OC-MATRIZ-001', $filas[1][1]);
+        $this->assertSame('12/12/2026', $filas[1][4]);
+        $this->assertSame('29/12/2026', $filas[1][5]);
+    }
 }

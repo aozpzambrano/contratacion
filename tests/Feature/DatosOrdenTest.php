@@ -98,15 +98,17 @@ class DatosOrdenTest extends TestCase
         $this->assertSame(['grupo' => 2, 'abogado_id' => $this->abogado->id, 'compromiso_presupuestario' => true], $this->servicio->validarDatos($ok));
         $this->assertFalse($this->servicio->validarDatos(['compromiso_presupuestario' => 'NO'] + $ok)['compromiso_presupuestario']);
 
+        // los tres son opcionales: vacios quedan en null
+        $vacios = ['grupo' => null, 'abogado_id' => null, 'compromiso_presupuestario' => null];
+        $this->assertSame($vacios, $this->servicio->validarDatos(['grupo' => '', 'abogado_id' => null, 'compromiso_presupuestario' => null]));
+        $this->assertSame($vacios, $this->servicio->validarDatos([]));
+
         $casos = [
-            'sin grupo' => [['grupo' => ''] + $ok, 'Registre el grupo'],
             'grupo cero' => [['grupo' => 0] + $ok, 'entre 1 y'],
             'grupo decimal' => [['grupo' => '1.5'] + $ok, 'número entero'],
             'grupo texto' => [['grupo' => 'A'] + $ok, 'número entero'],
             'grupo enorme' => [['grupo' => 100] + $ok, 'entre 1 y'],
-            'sin abogado' => [['abogado_id' => null] + $ok, 'Elija al abogado'],
             'no es abogado' => [['abogado_id' => $this->administrador->id] + $ok, 'rol Abogado'],
-            'sin compromiso' => [['compromiso_presupuestario' => null] + $ok, 'compromiso presupuestario'],
             'compromiso raro' => [['compromiso_presupuestario' => 'TAL VEZ'] + $ok, 'compromiso presupuestario'],
         ];
         foreach ($casos as $nombre => [$datos, $mensaje]) {
@@ -178,22 +180,54 @@ class DatosOrdenTest extends TestCase
         DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->update(['multas_estado' => 'APLICADA']);
     }
 
-    public function test_contractual_registra_los_datos_al_legalizar_y_no_puede_omitirlos(): void
+    public function test_contractual_y_jefe_de_administradores_completan_los_datos_mientras_se_asigna_el_administrador(): void
+    {
+        $jefe = User::factory()->conRoles('JEFE_ADMIN_CONTRATO')->create();
+        // en Administracion de Contrato solo edita el Administrador asignado
+        $this->assertFalse($this->servicio->puedeEditarDatos($this->proceso, $this->contractual));
+        $this->assertFalse($this->servicio->puedeEditarDatos($this->proceso, $jefe));
+
+        $this->cambiarEstado($this->proceso, 'ASIGNACION_ADMINISTRADOR', 'CONTRACTUAL');
+        $p = $this->proceso->fresh();
+        foreach ([$this->contractual, $jefe] as $usuario) {
+            $this->assertTrue($this->servicio->puedeEditarDatos($p, $usuario));
+        }
+        $this->assertFalse($this->servicio->puedeEditarDatos($p, $this->unidad));
+        $this->assertFalse($this->servicio->puedeEditarDatos($p, $this->otroAdministrador));
+        // el seguimiento (multas, suspension, pago) sigue siendo solo del Administrador de Contrato
+        $this->assertFalse($this->servicio->puedeEditar($p, $this->contractual));
+
+        $this->servicio->guardarDatos($p, $this->contractual, ['grupo' => 5, 'plazo_dias' => 30]);
+        $this->assertSame([5, 30], [(int) $this->orden()->grupo, (int) $this->orden()->plazo_dias]);
+        $otra = User::factory()->conRoles('ABOGADO')->create(['name' => 'Abogado Tres']);
+        $this->servicio->guardarDatos($p, $jefe, ['grupo' => 6, 'abogado_id' => $otra->id, 'compromiso_presupuestario' => 'SI', 'plazo_dias' => 30]);
+        $this->assertSame([6, $otra->id, true], [(int) $this->orden()->grupo, (int) $this->orden()->abogado_id, (bool) $this->orden()->compromiso_presupuestario]);
+
+        $this->expectException(DomainException::class);
+        $this->servicio->guardarDatos($p, $this->unidad, ['grupo' => 7]);
+    }
+
+    public function test_contractual_puede_legalizar_sin_los_datos_y_completarlos_despues(): void
+    {
+        $p = $this->proceso($this->unidad, 'Orden por suscribir');
+        $this->cambiarEstado($p, 'GENERACION_ORDEN_COMPRA', 'CONTRACTUAL');
+        $p = $p->fresh();
+        $this->ofertaSeleccionada($p);
+
+        app(ServicioContrato::class)->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-76', '2026-12-01', []);
+        $orden = DB::table('ordenes_compra')->where('proceso_id', $p->id)->first();
+        $this->assertNull($orden->grupo);
+        $this->assertNull($orden->abogado_id);
+        $this->assertNull($orden->compromiso_presupuestario);
+    }
+
+    public function test_contractual_registra_los_datos_al_legalizar(): void
     {
         $p = $this->proceso($this->unidad, 'Orden por suscribir');
         $this->cambiarEstado($p, 'GENERACION_ORDEN_COMPRA', 'CONTRACTUAL');
         $p = $p->fresh();
         $this->ofertaSeleccionada($p);
         $contratos = app(ServicioContrato::class);
-
-        try {
-            $contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-77', '2026-12-01', ['grupo' => 1]);
-            $this->fail('Debió exigir el abogado y el compromiso presupuestario');
-        } catch (DomainException $e) {
-            $this->assertStringContainsString('Elija al abogado', $e->getMessage());
-        }
-        $this->assertSame('GENERACION_ORDEN_COMPRA', $p->fresh()->estadoProceso->codigo);
-        $this->assertNull(DB::table('ordenes_compra')->where('proceso_id', $p->id)->first());
 
         $contratos->legalizar($p, $this->contractual, $this->pdfTemporal('contrato.pdf'), 'OC-77', '2026-12-01',
             ['grupo' => 2, 'abogado_id' => $this->abogado->id, 'compromiso_presupuestario' => 'SI']);
@@ -228,5 +262,33 @@ class DatosOrdenTest extends TestCase
         // la unidad (creadora del proceso) ve la pantalla pero no las acciones
         $this->actingAs($this->unidad);
         $ver()->assertActionDoesNotExist('datos_orden_compra')->assertActionDoesNotExist('seguimiento_contrato');
+    }
+
+    public function test_el_plazo_es_opcional_y_debe_ser_un_entero_de_dias(): void
+    {
+        $this->assertNull($this->servicio->validarPlazo(null));
+        $this->assertNull($this->servicio->validarPlazo(' '));
+        $this->assertSame(45, $this->servicio->validarPlazo('45'));
+        foreach (['0', '-3', '4.5', 'abc', '10000'] as $mal) {
+            try {
+                $this->servicio->validarPlazo($mal);
+                $this->fail('Debia rechazar '.$mal);
+            } catch (DomainException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function test_el_administrador_registra_y_corrige_el_plazo_de_la_orden_de_compra(): void
+    {
+        $base = ['grupo' => 1, 'abogado_id' => $this->abogado->id, 'compromiso_presupuestario' => 'SI'];
+        $this->servicio->guardarDatos($this->proceso, $this->administrador, $base + ['plazo_dias' => 45]);
+        $this->assertSame(45, (int) $this->orden()->plazo_dias);
+        $this->servicio->guardarDatos($this->proceso, $this->administrador, $base + ['plazo_dias' => 60]);
+        $this->assertSame(60, (int) $this->orden()->plazo_dias);
+        $this->servicio->guardarDatos($this->proceso, $this->administrador, $base);
+        $this->assertNull($this->orden()->plazo_dias);
+        $this->expectException(DomainException::class);
+        $this->servicio->guardarDatos($this->proceso, $this->administrador, $base + ['plazo_dias' => 0]);
     }
 }

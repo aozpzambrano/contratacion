@@ -115,8 +115,7 @@ class ServicioActaProformas
             'nombre' => $usuario->name,
             'cargo' => $usuario->cargo,
             'no_sercop' => $usuario->no_sercop,
-            'encabezado' => $this->imagen('acta_encabezado.jpg'),
-            'pie' => $this->imagen('acta_pie.jpg'),
+            'fondo' => $this->imagen('membrete_pagina.jpg'),
         ];
     }
 
@@ -152,7 +151,7 @@ class ServicioActaProformas
         return $pdf->output();
     }
 
-    /** Imagen del encabezado o pie como data URI (JPEG: dompdf la incrusta sin necesitar la extension GD). */
+    /** Imagen del membrete de pagina completa (encabezado y pie) como data URI (JPEG: dompdf la incrusta sin necesitar la extension GD). */
     private function imagen(string $archivo): string
     {
         return 'data:image/jpeg;base64,'.base64_encode((string) file_get_contents(resource_path('pdf/'.$archivo)));

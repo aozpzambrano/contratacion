@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <title>Acta de constancia de recepción de proformas</title>
 <style>
-    @page { margin: 6mm 12mm 6mm 12mm; }
+    @page { margin: 118pt 40pt 112pt 40pt; }
+    #fondo { position: fixed; top: -118pt; left: -40pt; width: 595pt; height: 842pt; z-index: -1; }
+    #fondo img { width: 595pt; height: 842pt; }
     body { font-family: Helvetica, Arial, sans-serif; font-size: 8.5pt; color: #000; }
     h1 { font-size: 11pt; text-align: center; margin: 6px 0 0 0; }
     h2 { font-size: 9pt; text-align: center; margin: 2px 0 12px 0; }
@@ -15,12 +17,12 @@
     .tabla th { font-size: 7pt; }
     .izq { text-align: left !important; }
     .sin { font-style: italic; }
-    .firma { width: 75%; margin-top: 4px; }
+    .firma { width: 75%; margin-top: 4px; page-break-inside: avoid; }
     .firma td { border: 0.6pt solid #000; text-align: center; font-size: 9pt; padding: 4px; }
 </style>
 </head>
 <body>
-<img src="{{ $encabezado }}" style="width: 100%;">
+<div id="fondo"><img src="{{ $fondo }}"></div>
 
 <h1>ACTA DE CONSTANCIA DE RECEPCIÓN DE PROFORMAS</h1>
 <h2>PROCEDIMIENTO DE ADQUISICIÓN POR ABASTECIMIENTO CENTRALIZADO (ART. 128.1 Y 128.2 DEL RGLOSNCP)</h2>
@@ -94,6 +96,5 @@
     </tr>
 </table>
 
-<img src="{{ $pie }}" style="width: 100%; margin-top: 14px;">
 </body>
 </html>

@@ -15,7 +15,7 @@ class OrdenCompra extends Model
 
     protected function casts(): array
     {
-        return ['fecha_orden' => 'date', 'compromiso_presupuestario' => 'boolean', 'grupo' => 'integer'];
+        return ['fecha_orden' => 'date', 'compromiso_presupuestario' => 'boolean', 'grupo' => 'integer', 'plazo_dias' => 'integer'];
     }
 
     public function proceso(): BelongsTo

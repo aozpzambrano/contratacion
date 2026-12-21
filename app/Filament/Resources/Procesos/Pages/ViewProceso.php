@@ -216,8 +216,10 @@ class ViewProceso extends ViewRecord
             $acciones[] = $this->accionRegistrarEntregas($proceso, $usuario, $entregas->tienePlan($proceso));
         }
         // «Registrar entrega realizada» ya no existe: las entregas se actualizan con los Excel y la fecha de entrega
-        if (app(ServicioDatosOrden::class)->puedeEditar($proceso, $usuario)) {
+        if (app(ServicioDatosOrden::class)->puedeEditarDatos($proceso, $usuario)) {
             $acciones[] = $this->accionDatosOrden($proceso, $usuario);
+        }
+        if (app(ServicioDatosOrden::class)->puedeEditar($proceso, $usuario)) {
             $acciones[] = $this->accionSeguimientoContrato($proceso, $usuario);
         }
 
@@ -693,7 +695,7 @@ class ViewProceso extends ViewRecord
             ->label('Solicitar designación de comisión')
             ->icon('heroicon-o-document-text')
             ->modalHeading('Solicitar designación de comisión')
-            ->modalDescription('Cargue el Memorando de Solicitud de la Designación de la Comisión (PDF legalizado). El proceso pasa a «En designación de comisión». Recuerde que el Acta de Recepción de Proformas se carga legalizada al remitir las ofertas.')
+            ->modalDescription('Cargue el Memorando de Solicitud de la Designación de la Comisión.')
             ->modalSubmitActionLabel('Registrar')
             ->schema([
                 $this->campoPdf('memo_solicitud', 'Memorando de Solicitud de la Designación de la Comisión (PDF)'),
@@ -760,7 +762,7 @@ class ViewProceso extends ViewRecord
             ->label('Remitir ofertas')
             ->icon('heroicon-o-paper-airplane')
             ->modalHeading('Remitir ofertas')
-            ->modalDescription('Cargue el Memorando de Designación de la Comisión y el Acta de Constancia de Recepción de Proformas legalizada (la descargó antes de solicitar la designación; puede volver a descargarla). Al confirmar, el proceso pasa a la Comisión Técnica y se crea su usuario de acceso.')
+            ->modalDescription('Cargue el Memorando de Designación de la Comisión y el Acta de Constancia de Recepción de Proformas legalizada.')
             ->modalSubmitActionLabel('Remitir ofertas')
             ->schema([
                 $campo,
@@ -955,7 +957,7 @@ class ViewProceso extends ViewRecord
             ->label('Suscribir y legalizar contrato')
             ->icon('heroicon-o-paper-airplane')
             ->modalHeading('Suscribir y legalizar el contrato / orden de compra')
-            ->modalDescription('Cargue el contrato u orden de compra legalizada (PDF) y registre el número y la fecha de la orden de compra. El proceso pasará al Jefe de Administradores de Contrato.')
+            ->modalDescription('Cargue el contrato u orden de compra legalizada y registre los demás datos.')
             ->modalSubmitActionLabel('Remitir')
             ->schema([
                 FileUpload::make('contrato')
@@ -977,7 +979,8 @@ class ViewProceso extends ViewRecord
                     ->maxDate(now(config('app.zona_usuario'))->toDateString())
                     ->default($proceso->ordenCompra?->fecha_orden?->toDateString())
                     ->required(),
-                ...$this->camposDatosOrden($proceso),
+                $this->campoPlazo($proceso)->required(),
+                ...$this->camposDatosOrden($proceso, false),
             ])
             ->action(function (array $data) use ($proceso, $usuario) {
                 $archivo = $this->archivosConNombre((array) ($data['contrato'] ?? []), (array) ($data['nombre_contrato'] ?? []))[0] ?? ['', ''];
@@ -991,41 +994,48 @@ class ViewProceso extends ViewRecord
     }
 
     /** Grupo, abogado y compromiso presupuestario de la orden de compra (los registra Contractual y corrige el Administrador de Contrato). */
-    private function camposDatosOrden(Proceso $proceso): array
+    private function campoPlazo(Proceso $proceso): TextInput
+    {
+        return TextInput::make('plazo_dias')
+            ->label('Plazo (días)')
+            ->numeric()->integer()->minValue(1)->maxValue(ServicioDatosOrden::MAX_PLAZO)
+            ->default($proceso->ordenCompra?->plazo_dias);
+    }
+
+    private function camposDatosOrden(Proceso $proceso, bool $conPlazo = true): array
     {
         $orden = $proceso->ordenCompra;
 
-        return [
+        $campos = [
             TextInput::make('grupo')
                 ->label('Grupo')
                 ->numeric()->integer()->minValue(1)->maxValue(ServicioDatosOrden::MAX_GRUPO)
-                ->default($orden?->grupo)
-                ->required(),
+                ->default($orden?->grupo),
             Select::make('abogado_id')
                 ->label('Abogado')
                 ->options(fn () => app(ServicioDatosOrden::class)->abogados()->all())
                 ->searchable()
-                ->default($orden?->abogado_id)
-                ->helperText('Usuarios con el rol Abogado.')
-                ->required(),
+                ->default($orden?->abogado_id),
             Select::make('compromiso_presupuestario')
                 ->label('Compromiso presupuestario')
                 ->options(['SI' => 'Sí', 'NO' => 'No'])
-                ->default($orden === null || $orden->compromiso_presupuestario === null ? null : ($orden->compromiso_presupuestario ? 'SI' : 'NO'))
-                ->required(),
+                ->default($orden === null || $orden->compromiso_presupuestario === null ? null : ($orden->compromiso_presupuestario ? 'SI' : 'NO')),
         ];
+
+        return $conPlazo ? array_merge([$this->campoPlazo($proceso)], $campos) : $campos;
     }
 
     private function datosOrdenDelFormulario(array $data): array
     {
         return [
             'grupo' => $data['grupo'] ?? null,
+            'plazo_dias' => $data['plazo_dias'] ?? null,
             'abogado_id' => $data['abogado_id'] ?? null,
             'compromiso_presupuestario' => $data['compromiso_presupuestario'] ?? null,
         ];
     }
 
-    /** Administrador de Contrato: corrige grupo, abogado y compromiso presupuestario. */
+    /** Registra o corrige grupo, abogado, compromiso presupuestario y plazo (Administrador de Contrato; Contractual y Jefe de Administradores mientras se asigna el administrador). */
     private function accionDatosOrden(Proceso $proceso, User $usuario): Action
     {
         $servicio = app(ServicioDatosOrden::class);
@@ -1035,7 +1045,7 @@ class ViewProceso extends ViewRecord
             ->icon('heroicon-o-clipboard-document-list')
             ->color('gray')
             ->modalHeading('Datos de la orden de compra')
-            ->modalDescription('Grupo, abogado y compromiso presupuestario registrados al suscribir la orden de compra. Corríjalos si es necesario.')
+            ->modalDescription('Registre o corrija el grupo, el abogado y el compromiso presupuestario de la orden de compra.')
             ->modalSubmitActionLabel('Guardar')
             ->schema($this->camposDatosOrden($proceso))
             ->action(function (array $data) use ($servicio, $proceso, $usuario) {
@@ -1159,7 +1169,7 @@ class ViewProceso extends ViewRecord
             ->label('Agregar documentos')
             ->icon('heroicon-o-document-plus')
             ->modalHeading('Agregar documentos')
-            ->modalDescription('Cargue el Check List firmado (PDF legalizado, un solo documento) y los documentos del proceso. Al confirmar el proceso pasa a «Generación del Expediente», todavía en la fase Precontractual.')
+            ->modalDescription('Cargue los documentos por cada ítem.')
             ->modalSubmitActionLabel('Agregar documentos')
             ->modalWidth('2xl')
             ->schema(array_merge([

@@ -809,6 +809,7 @@ CREATE TABLE ordenes_compra (
     grupo                    smallint CONSTRAINT ordenes_compra_grupo_ck CHECK (grupo >= 1),
     abogado_id               bigint REFERENCES users(id),               -- usuario con el rol ABOGADO
     compromiso_presupuestario boolean,                                  -- Si / No
+    plazo_dias               smallint CONSTRAINT ordenes_compra_plazo_ck CHECK (plazo_dias BETWEEN 1 AND 9999),   -- plazo del contrato en dias (opcional)
     -- seguimiento del contrato (lo registra el Administrador de Contrato); la observacion es obligatoria salvo en el estado inicial
     multas_estado            varchar(20) NOT NULL DEFAULT 'NO_APLICA'
         CONSTRAINT ordenes_compra_multas_ck CHECK (multas_estado IN ('NO_APLICA','EN_ANALISIS','APLICADA','PAGADA')),
@@ -1960,7 +1961,7 @@ SELECT DISTINCT r.id, p.id
     ('COMISION_TECNICA','designaciones.ver'),('COMISION_TECNICA','reportes.ver'),
     ('COMISION_TECNICA','expedientes.descargar'),('COMISION_TECNICA','documentos.registrar_legalizado'),('COMISION_TECNICA','procesos.remitir_informe'),
     ('CONTRACTUAL','procesos.ver'),('CONTRACTUAL','documentos.ver'),('CONTRACTUAL','documentos.descargar'),
-    ('CONTRACTUAL','ordenes_compra.ver'),('CONTRACTUAL','contratos.ver'),('CONTRACTUAL','contratos.legalizar'),('CONTRACTUAL','reportes.ver'),
+    ('CONTRACTUAL','ordenes_compra.ver'),('CONTRACTUAL','contratos.ver'),('CONTRACTUAL','contratos.legalizar'),('CONTRACTUAL','expedientes.descargar'),('CONTRACTUAL','reportes.ver'),
     ('JEFE_ADMIN_CONTRATO','procesos.ver'),('JEFE_ADMIN_CONTRATO','documentos.ver'),('JEFE_ADMIN_CONTRATO','documentos.descargar'),
     ('JEFE_ADMIN_CONTRATO','ordenes_compra.ver'),('JEFE_ADMIN_CONTRATO','contratos.ver'),('JEFE_ADMIN_CONTRATO','contratos.designar_administrador'),
     ('JEFE_ADMIN_CONTRATO','ejecucion.ver'),('JEFE_ADMIN_CONTRATO','reportes.ver'),

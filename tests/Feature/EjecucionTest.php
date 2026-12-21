@@ -436,4 +436,41 @@ class EjecucionTest extends TestCase
 
         $this->assertTrue(app(ServicioExpedientePublicacion::class)->puedeGenerar($this->proceso->fresh(), $this->administrador->fresh()));
     }
+
+    private function ordenConPago(string $estado): void
+    {
+        DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->update([
+            'tramite_pago_estado' => $estado, 'tramite_pago_observacion' => $estado === 'PENDIENTE' ? null : 'En proceso de pago',
+        ]);
+    }
+
+    public function test_al_cerrar_con_solicitud_de_pago_el_tramite_pasa_a_pagado(): void
+    {
+        foreach (['PENDIENTE', 'EN_TRAMITE'] as $inicial) {
+            DB::table('cierres_contrato')->where('proceso_id', $this->proceso->id)->delete();
+            $this->ordenConPago($inicial);
+            $this->ejecucion->guardarDatosCierre($this->proceso, $this->administrador, $this->ejecucion->validarDatosCierre($this->datosCierre()));
+            $o = DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->first();
+            $this->assertSame('PAGADO', $o->tramite_pago_estado, $inicial);
+            $this->assertStringContainsString('MEMO-123', $o->tramite_pago_observacion);
+            $this->assertStringContainsString('12/12/2026', $o->tramite_pago_observacion);
+        }
+        $this->assertSame(2, DB::table('auditoria')->where('evento', 'orden_compra.tramite_pago_pagado')->count());
+    }
+
+    public function test_al_cerrar_sin_solicitud_de_pago_el_tramite_queda_como_esta(): void
+    {
+        $this->ordenConPago('EN_TRAMITE');
+        $datos = $this->ejecucion->validarDatosCierre(['numero_acta_final' => 'AER-9', 'fecha_acta_final' => '2026-12-01', 'solicita_pago' => '0']);
+        $this->ejecucion->guardarDatosCierre($this->proceso, $this->administrador, $datos);
+        $this->assertSame('EN_TRAMITE', DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->value('tramite_pago_estado'));
+        $this->assertSame(0, DB::table('auditoria')->where('evento', 'orden_compra.tramite_pago_pagado')->count());
+    }
+
+    public function test_un_tramite_ya_pagado_no_se_toca_al_cerrar(): void
+    {
+        $this->ordenConPago('PAGADO');
+        $this->ejecucion->guardarDatosCierre($this->proceso, $this->administrador, $this->ejecucion->validarDatosCierre($this->datosCierre()));
+        $this->assertSame('En proceso de pago', DB::table('ordenes_compra')->where('proceso_id', $this->proceso->id)->value('tramite_pago_observacion'));
+    }
 }

@@ -54,6 +54,7 @@ class OrdenCompraRelationManager extends RelationManager
             TextInput::make('administrador_nombre')->label('Administrador de la orden de compra')->maxLength(200),
             TextInput::make('administrador_correo')->label('Correo del administrador')->email()->maxLength(200),
             TextInput::make('grupo')->label('Grupo')->numeric()->minValue(1)->maxValue(ServicioDatosOrden::MAX_GRUPO),
+            TextInput::make('plazo_dias')->label('Plazo (días)')->numeric()->integer()->minValue(1)->maxValue(ServicioDatosOrden::MAX_PLAZO),
             Select::make('abogado_id')->label('Abogado')->options(fn () => $datos->abogados()->all()),
             Radio::make('compromiso_presupuestario')->label('Compromiso presupuestario')->options(['1' => 'Sí', '0' => 'No'])->inline(),
         ];
@@ -109,7 +110,7 @@ class OrdenCompraRelationManager extends RelationManager
                     ->fillForm(fn (OrdenCompra $r) => [
                         'oferta_id' => $r->oferta_id, 'numero' => $r->numero, 'fecha_orden' => $r->fecha_orden?->toDateString(),
                         'representante_legal' => $r->representante_legal, 'administrador_nombre' => $r->administrador_nombre,
-                        'administrador_correo' => $r->administrador_correo, 'grupo' => $r->grupo, 'abogado_id' => $r->abogado_id,
+                        'administrador_correo' => $r->administrador_correo, 'grupo' => $r->grupo, 'plazo_dias' => $r->plazo_dias, 'abogado_id' => $r->abogado_id,
                         'compromiso_presupuestario' => $r->compromiso_presupuestario === null ? null : ($r->compromiso_presupuestario ? '1' : '0'),
                         'multas' => ['estado' => $r->multas_estado, 'observacion' => $r->multas_observacion],
                         'suspension' => ['estado' => $r->suspension_estado, 'observacion' => $r->suspension_observacion],

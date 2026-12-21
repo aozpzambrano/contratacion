@@ -167,6 +167,16 @@ class ExpedienteContractualTest extends TestCase
         $this->assertEmpty(preg_grep('#^Fase Precontractual/.*(Orden|Factura)#i', $nombres), 'nada contractual en la Fase Precontractual');
     }
 
+    public function test_el_rol_contractual_puede_generar_el_expediente_completo(): void
+    {
+        $this->documento('ORDEN_COMPRA', 'OC firmada');
+        $contractual = User::factory()->conRoles('CONTRACTUAL')->create();
+        $servicio = app(ServicioExpedientePublicacion::class);
+
+        $this->assertTrue($servicio->puedeGenerar($this->proceso->fresh(), $contractual));
+        $this->assertTrue($servicio->opciones($this->proceso->fresh(), $contractual)->isNotEmpty());
+    }
+
     public function test_con_distribucion_el_expediente_ofrece_el_reporte_de_entregas(): void
     {
         $this->establecimientosPrueba();

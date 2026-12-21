@@ -43,6 +43,17 @@ class ProcesosRelationManager extends RelationManager
             ->filters([
                 SelectFilter::make('tipo_proceso_id')->label('Tipo de proceso')
                     ->options(fn () => TipoProceso::orderBy('id')->pluck('nombre', 'id')->all()),
+                SelectFilter::make('numero_memorando')->label('N.º de memorando')
+                    ->options(fn () => \Illuminate\Support\Facades\DB::table('solicitudes_publicacion_ronda')
+                        ->where('ronda_id', $this->getOwnerRecord()->getKey())
+                        ->orderBy('numero_memorando')->distinct()->pluck('numero_memorando', 'numero_memorando')->all())
+                    ->query(fn ($query, array $data) => filled($data['value'] ?? null)
+                        ? $query->whereExists(fn ($q) => $q->selectRaw('1')
+                            ->from('solicitud_ronda_procesos as sp')
+                            ->join('solicitudes_publicacion_ronda as s', 's.id', '=', 'sp.solicitud_id')
+                            ->whereColumn('sp.proceso_id', 'procesos.id')
+                            ->where('s.numero_memorando', $data['value']))
+                        : $query),
                 SelectFilter::make('estado_proceso_id')->label('Estado')
                     ->options(fn () => EstadoProceso::orderBy('orden')->pluck('nombre', 'id')->all()),
             ])

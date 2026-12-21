@@ -409,7 +409,7 @@ class CargaEntregasTest extends TestCase
             ->assertDontSee('Cargar archivo');
     }
 
-    // ---- entrega automatica: En transito -> Entregado el dia de la fecha de entrega, a las 12:00 ----
+    // ---- entrega automatica: En transito -> Entregado el dia de la fecha de entrega, a las 23:59 ----
 
     private function enTransito(): void
     {
@@ -421,15 +421,15 @@ class CargaEntregasTest extends TestCase
         return Carbon::parse($fechaHora, 'America/Guayaquil');
     }
 
-    public function test_antes_de_las_12_del_dia_de_entrega_no_cambia_y_a_las_12_si(): void
+    public function test_antes_de_las_2359_del_dia_de_entrega_no_cambia_y_a_las_2359_si(): void
     {
         $this->enTransito(); // fecha de entrega 20/12/2026
 
-        $this->assertSame(0, $this->estados->entregarVencidas($this->ecuador('2026-12-20 11:59')));
+        $this->assertSame(0, $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:58')));
         $this->assertSame(0, $this->estados->entregarVencidas($this->ecuador('2026-12-19 23:59')));
         $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'EN_TRANSITO')->count());
 
-        $this->assertSame(4, $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00')));
+        $this->assertSame(4, $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:59')));
         $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'ENTREGADO')->count());
         $this->assertSame(0, $this->estados->entregarVencidas($this->ecuador('2026-12-20 13:00')), 'no se repite');
     }
@@ -437,7 +437,7 @@ class CargaEntregasTest extends TestCase
     public function test_la_fecha_real_es_la_fecha_de_entrega_y_el_historial_dice_que_fue_automatico(): void
     {
         $this->enTransito();
-        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:59'));
 
         $p = DB::table('distribucion_parciales')->orderBy('id')->first();
         $this->assertSame('2026-12-20', $p->fecha_entrega_real);
@@ -471,7 +471,7 @@ class CargaEntregasTest extends TestCase
     {
         Carbon::setTestNow($this->ecuador('2026-12-30 10:00')); // despues de las fechas de entrega de la prueba
         $this->enTransito();
-        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:59'));
         $ids = DB::table('distribucion_parciales')->orderBy('id')->pluck('id')->all();
 
         $n = $this->estados->corregirFechaReal($this->proceso, $this->administrador, [$ids[0], $ids[1]], '2026-12-21', 'Llegó un día después por el paro de transporte');
@@ -505,7 +505,7 @@ class CargaEntregasTest extends TestCase
             }
         }
 
-        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:59'));
         $malos = [
             'observación' => ['2026-12-21', ' hola'],
             'futura' => ['2999-01-01', 'Llegó otro día'],
@@ -528,7 +528,7 @@ class CargaEntregasTest extends TestCase
     {
         Carbon::setTestNow($this->ecuador('2026-12-30 10:00')); // despues de las fechas de entrega de la prueba
         $this->enTransito();
-        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:59'));
         $registro = $this->proceso->parcialesEntrega()->orderBy('id')->first();
         $this->actingAs($this->administrador);
         Livewire::test(EstadosEntregaRelationManager::class, ['ownerRecord' => $this->proceso->fresh(), 'pageClass' => ViewProceso::class])
@@ -709,7 +709,7 @@ class CargaEntregasTest extends TestCase
     private function entregadas(): void
     {
         $this->enTransito();
-        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:59'));
     }
 
     private function cargarLiberacion(array $filas, ?array $pdf = null): array
@@ -769,7 +769,7 @@ class CargaEntregasTest extends TestCase
     {
         $this->enTransito();
         $ids = DB::table('distribucion_parciales')->orderBy('id')->pluck('id')->all();
-        $this->estados->entregarVencidas($this->ecuador('2026-12-20 12:00'));
+        $this->estados->entregarVencidas($this->ecuador('2026-12-20 23:59'));
         DB::table('distribucion_parciales')->whereIn('id', [$ids[1], $ids[2], $ids[3]])->update(['estado' => 'EN_TRANSITO']);
 
         $r = $this->cargarLiberacion($this->filasLiberacion());

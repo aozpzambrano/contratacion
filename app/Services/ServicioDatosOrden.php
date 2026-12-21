@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Datos de la orden de compra / contrato que se siguen en la administracion del contrato.
  *
- *  - Grupo (numero 1, 2, 3...), Abogado (usuario con el rol ABOGADO) y Compromiso presupuestario (Si / No): los registra el
+ *  - Grupo (numero 1, 2, 3...), Plazo (dias, opcional), Abogado (usuario con el rol ABOGADO) y Compromiso presupuestario (Si / No): los registra el
  *    rol Contractual al suscribir y legalizar; el Administrador de Contrato asignado puede corregirlos mientras el proceso
  *    esta en Administracion de Contrato.
  *  - Seguimiento: estado de Multas, Suspension y Tramite de pago, cada uno con su observacion (obligatoria salvo en el estado inicial).
@@ -26,6 +26,8 @@ class ServicioDatosOrden
     public const MAX_GRUPO = 99;
 
     public const MIN_OBSERVACION = 5;
+
+    public const MAX_PLAZO = 9999;
 
     /** Seguimiento: campo => [titulo, estado inicial (sin observacion), [codigo => nombre]]. */
     public const SEGUIMIENTO = [
@@ -59,35 +61,48 @@ class ServicioDatosOrden
 
     /**
      * Valida y normaliza grupo, abogado y compromiso presupuestario (se usa al suscribir la orden y al corregirla).
+     * Los tres son opcionales (se pueden completar despues); si se registran, deben ser validos.
      *
-     * @return array{grupo: int, abogado_id: int, compromiso_presupuestario: bool}
+     * @return array{grupo: ?int, abogado_id: ?int, compromiso_presupuestario: ?bool}
      */
     public function validarDatos(array $datos): array
     {
         $grupo = $datos['grupo'] ?? null;
         if ($grupo === null || trim((string) $grupo) === '') {
-            throw new DomainException('Registre el grupo de la orden de compra.');
-        }
-        if (! preg_match('/^[0-9]+$/', trim((string) $grupo)) || (int) $grupo < 1 || (int) $grupo > self::MAX_GRUPO) {
+            $grupo = null;
+        } elseif (! preg_match('/^[0-9]+$/', trim((string) $grupo)) || (int) $grupo < 1 || (int) $grupo > self::MAX_GRUPO) {
             throw new DomainException('El grupo debe ser un número entero entre 1 y '.self::MAX_GRUPO.'.');
         }
 
         $abogadoId = (int) ($datos['abogado_id'] ?? 0);
         if ($abogadoId === 0) {
-            throw new DomainException('Elija al abogado de la orden de compra.');
-        }
-        if (! $this->abogados()->has($abogadoId)) {
+            $abogadoId = null;
+        } elseif (! $this->abogados()->has($abogadoId)) {
             throw new DomainException('El abogado elegido no es un usuario activo con el rol Abogado.');
         }
 
         $compromiso = $datos['compromiso_presupuestario'] ?? null;
         $compromiso = match (true) {
+            $compromiso === null, $compromiso === '' => null,
             $compromiso === true, $compromiso === 1, $compromiso === '1', $compromiso === 'SI' => true,
             $compromiso === false, $compromiso === 0, $compromiso === '0', $compromiso === 'NO' => false,
             default => throw new DomainException('Indique si la orden de compra tiene compromiso presupuestario (Sí / No).'),
         };
 
-        return ['grupo' => (int) $grupo, 'abogado_id' => $abogadoId, 'compromiso_presupuestario' => $compromiso];
+        return ['grupo' => $grupo === null ? null : (int) $grupo, 'abogado_id' => $abogadoId, 'compromiso_presupuestario' => $compromiso];
+    }
+
+    /** Plazo del contrato en dias: opcional; si se registra debe ser un entero entre 1 y MAX_PLAZO. */
+    public function validarPlazo(mixed $plazo): ?int
+    {
+        if ($plazo === null || trim((string) $plazo) === '') {
+            return null;
+        }
+        if (! preg_match('/^[0-9]+$/', trim((string) $plazo)) || (int) $plazo < 1 || (int) $plazo > self::MAX_PLAZO) {
+            throw new DomainException('El plazo debe ser un número entero de días entre 1 y '.self::MAX_PLAZO.'.');
+        }
+
+        return (int) $plazo;
     }
 
     /** El Administrador de Contrato asignado, en Administracion de Contrato y con la orden de compra registrada. */
@@ -96,13 +111,30 @@ class ServicioDatosOrden
         return $this->entregas->puedeGestionar($proceso, $usuario) && $this->entregas->orden($proceso) !== null;
     }
 
-    /** Correccion de grupo, abogado y compromiso presupuestario por el Administrador de Contrato. */
+    /**
+     * Grupo, abogado, compromiso presupuestario y plazo: los edita el Administrador de Contrato asignado (en Administracion de
+     * Contrato) y, mientras se asigna el administrador, el Contractual y el Jefe de Administradores de Contrato.
+     */
+    public function puedeEditarDatos(Proceso $proceso, User $usuario): bool
+    {
+        if ($this->puedeEditar($proceso, $usuario)) {
+            return true;
+        }
+        $proceso->loadMissing('estadoProceso');
+
+        return $usuario->activo
+            && ($usuario->tieneRol('CONTRACTUAL') || $usuario->tieneRol('JEFE_ADMIN_CONTRATO'))
+            && $proceso->estadoProceso?->codigo === 'ASIGNACION_ADMINISTRADOR'
+            && $this->entregas->orden($proceso) !== null;
+    }
+
+    /** Registro o correccion de grupo, abogado, compromiso presupuestario y plazo. */
     public function guardarDatos(Proceso $proceso, User $usuario, array $datos): void
     {
-        if (! $this->puedeEditar($proceso, $usuario)) {
+        if (! $this->puedeEditarDatos($proceso, $usuario)) {
             throw new DomainException('No puede modificar los datos de la orden de compra de este proceso.');
         }
-        $nuevos = $this->validarDatos($datos);
+        $nuevos = $this->validarDatos($datos) + ['plazo_dias' => $this->validarPlazo($datos['plazo_dias'] ?? null)];
         $orden = $this->entregas->orden($proceso);
         $antes = $orden->only(array_keys($nuevos));
 

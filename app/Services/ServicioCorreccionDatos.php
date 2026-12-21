@@ -387,11 +387,9 @@ class ServicioCorreccionDatos
         ];
 
         // grupo, abogado y compromiso presupuestario: mismas reglas que en la suscripcion de la orden
-        // (en la carga de datos pueden quedar sin registrar los tres; si se digita alguno, deben estar completos)
-        $hayDatos = filled($d['grupo'] ?? null) || filled($d['abogado_id'] ?? null) || filled($d['compromiso_presupuestario'] ?? null);
-        $campos += $hayDatos
-            ? app(ServicioDatosOrden::class)->validarDatos($d)
-            : ['grupo' => null, 'abogado_id' => null, 'compromiso_presupuestario' => null];
+        // (los tres son opcionales: pueden quedar sin registrar y completarse despues)
+        $campos += app(ServicioDatosOrden::class)->validarDatos($d);
+        $campos['plazo_dias'] = app(ServicioDatosOrden::class)->validarPlazo($d['plazo_dias'] ?? null);
 
         // seguimiento: multas, suspension y tramite de pago
         foreach (ServicioDatosOrden::SEGUIMIENTO as $campo => [$titulo, $inicial, $estados]) {

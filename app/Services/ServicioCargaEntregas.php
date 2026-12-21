@@ -21,7 +21,7 @@ use Throwable;
  * como base el distributivo inicial. Cada etapa tiene su Excel y su PDF legalizado (el Excel actualiza los registros; el PDF
  * queda como respaldo documental en el expediente):
  *   orden de distribucion: Por recibir -> En transito (lote, fecha de entrega y fecha de vencimiento del lote; PDF legalizado obligatorio).
- *   (En transito -> Entregado ya no se carga: lo hace solo el sistema el dia de la fecha de entrega, a las 12:00.)
+ *   (En transito -> Entregado ya no se carga: lo hace solo el sistema el dia de la fecha de entrega, a las 23:59.)
  *   acta de liberacion: Entregado -> Liberado (las filas listadas son las liberadas; una o varias actas PDF legalizadas obligatorias).
  *
  * Reglas: el archivo se valida COMPLETO antes de guardar nada. Columnas fijas obligatorias: CUM/CUDIM, DESCRIPCION, MED/DM,

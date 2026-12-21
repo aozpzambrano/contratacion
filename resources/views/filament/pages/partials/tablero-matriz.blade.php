@@ -7,17 +7,26 @@
     {{-- Matriz de seguimiento: una fila por contrato; el detalle por establecimiento se despliega --}}
     <x-filament::section heading="Matriz de seguimiento" description="Una fila por contrato. Use «Detalle» para ver cada establecimiento (entregas y visita in situ).">
         <div style="overflow-x:auto;">
-            <table style="width:100%; font-size:0.8rem; border-collapse:collapse; min-width:1500px;">
+            <table style="width:100%; font-size:0.8rem; border-collapse:collapse; min-width:2400px;">
                 <thead>
                     <tr style="text-align:left; opacity:0.75;">
-                        <th style="{{ $celda }}">Objeto / proceso</th>
+                        <th style="{{ $celda }}">#</th>
+                        <th style="{{ $celda }}">Nro. contrato / OC</th>
+                        <th style="{{ $celda }}">Descripción</th>
+                        <th style="{{ $celda }} text-align:right;">Plazo (días)</th>
+                        <th style="{{ $celda }}">Entrega parcial</th>
+                        <th style="{{ $celda }}">Entrega definitiva</th>
+                        <th style="{{ $celda }} text-align:right;">Cantidad total</th>
+                        <th style="{{ $celda }} text-align:right;">Valor total adjudicado</th>
+                        <th style="{{ $celda }}">Administrador del contrato</th>
+                        <th style="{{ $celda }}">Contratista</th>
+                        <th style="{{ $celda }}">Grupo</th>
+                        <th style="{{ $celda }}">Abogado</th>
+                        <th style="{{ $celda }}">Observación</th>
+                        <th style="{{ $celda }}">Compromiso presupuestario</th>
+                        <th style="{{ $celda }}">Convenios (ronda)</th>
                         <th style="{{ $celda }}">CUM/CUDIM</th>
-                        <th style="{{ $celda }}">Orden de compra</th>
-                        <th style="{{ $celda }}">Proveedor</th>
-                        <th style="{{ $celda }}">Administrador</th>
-                        <th style="{{ $celda }} text-align:right;">Cantidad</th>
                         <th style="{{ $celda }} text-align:right;">Precio</th>
-                        <th style="{{ $celda }} text-align:right;">Total</th>
                         <th style="{{ $celda }}">Entregas (realizadas / planificadas)</th>
                         <th style="{{ $celda }}">Por estado</th>
                         <th style="{{ $celda }} text-align:right;">% entregado</th>
@@ -32,17 +41,26 @@
                 <tbody>
                     @forelse ($procesos as $p)
                         <tr wire:key="matriz-{{ $p->id }}">
+                            <td style="{{ $celda }}">{{ $procesos->firstItem() + $loop->index }}</td>
+                            <td style="{{ $celda }}">{{ $p->numero_orden }}<br><span style="opacity:0.7;">{{ \Carbon\Carbon::parse($p->fecha_orden)->format('d/m/Y') }}</span></td>
                             <td style="{{ $celda }} min-width:260px;">
                                 {{ \Illuminate\Support\Str::limit($p->objeto, 90) }}<br>
                                 <span style="opacity:0.7;">{{ $p->codigo ?? 'Sin código' }} · {{ $p->estado }}</span>
                             </td>
-                            <td style="{{ $celda }}">{{ \Illuminate\Support\Str::limit($p->cums, 40) }}</td>
-                            <td style="{{ $celda }}">{{ $p->numero_orden }}<br><span style="opacity:0.7;">{{ \Carbon\Carbon::parse($p->fecha_orden)->format('d/m/Y') }}</span></td>
-                            <td style="{{ $celda }}">{{ $p->proveedor }}</td>
-                            <td style="{{ $celda }}">{{ $p->administrador ?? 'Sin designar' }}</td>
+                            <td style="{{ $celda }} text-align:right;">{{ $p->plazo ?? '—' }}</td>
+                            <td style="{{ $celda }}">{{ $p->entrega_parcial ? \Carbon\Carbon::parse($p->entrega_parcial)->format('d/m/Y') : '—' }}</td>
+                            <td style="{{ $celda }}">{{ $p->entrega_definitiva ? \Carbon\Carbon::parse($p->entrega_definitiva)->format('d/m/Y') : '—' }}</td>
                             <td style="{{ $celda }} text-align:right;">{{ $fmt($p->cantidad) }}</td>
-                            <td style="{{ $celda }} text-align:right;">{{ $p->precio !== null ? number_format($p->precio, 4, ',', '.') : 'Varios ('.$p->items->count().')' }}</td>
                             <td style="{{ $celda }} text-align:right;">{{ $dinero($p->total) }}</td>
+                            <td style="{{ $celda }}">{{ $p->administrador ?? 'Sin designar' }}</td>
+                            <td style="{{ $celda }}">{{ $p->proveedor }}</td>
+                            <td style="{{ $celda }}">{{ $p->grupo ?? '—' }}</td>
+                            <td style="{{ $celda }}">{{ $p->abogado ?? '—' }}</td>
+                            <td style="{{ $celda }} min-width:180px;">{{ $p->observacion !== '' ? $p->observacion : '—' }}</td>
+                            <td style="{{ $celda }}">{{ $p->compromiso }}</td>
+                            <td style="{{ $celda }}">{{ $p->ronda ?? '—' }}</td>
+                            <td style="{{ $celda }}">{{ \Illuminate\Support\Str::limit($p->cums, 40) }}</td>
+                            <td style="{{ $celda }} text-align:right;">{{ $p->precio !== null ? number_format($p->precio, 4, ',', '.') : 'Varios ('.$p->items->count().')' }}</td>
                             <td style="{{ $celda }}">
                                 @if ($p->entregas_total > 0) {{ $p->entregas_realizadas }} / {{ $p->entregas_total }}
                                 @else Sin orden de distribución @endif
@@ -76,7 +94,7 @@
                         </tr>
                         @if (isset($detalles[$p->id]))
                             <tr wire:key="matriz-detalle-{{ $p->id }}">
-                                <td colspan="17" style="padding:0.5rem 0.5rem 1rem 2rem; background:rgba(128,128,128,0.06);">
+                                <td colspan="26" style="padding:0.5rem 0.5rem 1rem 2rem; background:rgba(128,128,128,0.06);">
                                     <table style="width:100%; font-size:0.78rem; border-collapse:collapse;">
                                         <thead>
                                             <tr style="text-align:left; opacity:0.75;">
@@ -103,7 +121,7 @@
                             </tr>
                         @endif
                     @empty
-                        <tr><td colspan="17" style="padding:1rem; opacity:0.7;">No hay contratos para los filtros indicados.</td></tr>
+                        <tr><td colspan="26" style="padding:1rem; opacity:0.7;">No hay contratos para los filtros indicados.</td></tr>
                     @endforelse
                 </tbody>
             </table>

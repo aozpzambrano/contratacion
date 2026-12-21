@@ -192,10 +192,10 @@ class EstablecimientosTest extends TestCase
         $this->actingAs(User::factory()->conRoles('UNIDAD_REQUIRENTE')->create());
         $this->get(EstablecimientoResource::getUrl())->assertForbidden();
 
+        // el Jefe de Compras tampoco: sin menu y 403 por la direccion
         $this->actingAs(User::factory()->conRoles('COMPRAS_JEFE')->create());
-        Livewire::test(ListEstablecimientos::class)
-            ->assertCanSeeTableRecords(Establecimiento::all())
-            ->assertActionHidden('importar');
+        $this->get(EstablecimientoResource::getUrl())->assertForbidden();
+        $this->assertFalse(EstablecimientoResource::shouldRegisterNavigation());
     }
     public function test_la_ubicacion_es_opcional_y_una_celda_vacia_no_borra_la_que_ya_tiene(): void
     {
