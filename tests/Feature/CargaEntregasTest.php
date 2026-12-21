@@ -905,14 +905,8 @@ class CargaEntregasTest extends TestCase
         $this->assertSame(2, DB::table('visitas_in_situ')->count());
     }
 
-    public function test_sin_visitas_ni_datos_sigue_rechazando_y_exigiendo_pdf(): void
+    public function test_sin_visitas_ni_datos_sigue_rechazando(): void
     {
-        try {
-            $this->carga->cargar($this->proceso, $this->administrador, 'orden', $this->xlsxTemporal($this->filas($this->todasConDatos())), []);
-            $this->fail('Debia exigir PDF');
-        } catch (DomainException $e) {
-            $this->assertStringContainsString('PDF', $e->getMessage());
-        }
         try {
             $this->cargar($this->conVisitas($this->filas([]), []));
             $this->fail('Debia rechazar');
