@@ -82,7 +82,7 @@ class EstadosEntregaRelationManager extends RelationManager
     {
         $servicio = app(ServicioCargaEntregas::class);
         $visible = fn () => $servicio->puedeCargar($this->getOwnerRecord(), auth()->user());
-        $ayuda = fn (Get $get) => filled($get('etapa')) ? $servicio->etapa((string) $get('etapa'))['descripcion'] : 'Elija la etapa para ver qué hace.';
+        $ayuda = fn (Get $get) => filled($get('etapa')) ? $servicio->etapa((string) $get('etapa'))['descripcion'] : null;
 
         return [
             Action::make('descargar_plantilla')
@@ -118,6 +118,7 @@ class EstadosEntregaRelationManager extends RelationManager
                         ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
                         ->storeFileNamesIn('nombre_excel')->required(),
                     FileUpload::make('pdf')
+                        ->visible(fn (Get $get) => blank($get('etapa')) || ($servicio->etapa((string) $get('etapa'))['pdf_visible'] ?? true))
                         ->label(fn (Get $get) => filled($get('etapa')) ? $servicio->etapa((string) $get('etapa'))['pdf_etiqueta'] : 'Documento de respaldo (PDF)')
                         ->disk(ServicioDocumento::DISCO)->directory('temporal')->visibility('private')
                         ->acceptedFileTypes(['application/pdf'])

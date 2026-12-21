@@ -196,7 +196,7 @@ class ViewProceso extends ViewRecord
 
             if ($transicion->codigo === ServicioEjecucion::TRANSICION_CERRAR_EN_SOCE) {
                 $accion->color('success')->icon('heroicon-o-lock-closed')
-                    ->modalDescription('Al cerrar su gestión en el sistema SOCE ya no podrá registrar más documentos ni modificar la ejecución. El proceso pasa a «Pendiente cierre en SOCE» y el analista de Compras asignado realizará el cierre.');
+                    ->modalDescription('Al cerrar su gestión en el sistema SOCE ya no podrá registrar más documentos ni modificar la ejecución.');
             }
             if ($transicion->codigo === ServicioEjecucion::TRANSICION_CIERRE_SOCE) {
                 $accion->color('success')->icon('heroicon-o-check-badge')
@@ -870,7 +870,7 @@ class ViewProceso extends ViewRecord
             ->icon('heroicon-o-truck')
             ->color($hayPlan ? 'gray' : 'warning')
             ->modalHeading($hayPlan ? 'Modificar las entregas del contrato' : 'Registrar las entregas del contrato')
-            ->modalDescription('Indique cuántas entregas son. Con una sola entrega es el 100 %; con varias, registre el porcentaje y la fecha máxima de cada una (los porcentajes deben sumar 100 %).'
+            ->modalDescription('Indique cuántas entregas son. Con una sola entrega es el 100 %; con varias, registre el porcentaje y la fecha máxima de cada una.'
                 .($hayPlan ? '' : ' Mientras no se registren no se habilitan los demás botones de la gestión del contrato.'))
             ->modalSubmitActionLabel('Guardar entregas')
             ->modalWidth('2xl')
@@ -1045,7 +1045,7 @@ class ViewProceso extends ViewRecord
             ->icon('heroicon-o-clipboard-document-list')
             ->color('gray')
             ->modalHeading('Datos de la orden de compra')
-            ->modalDescription('Registre o corrija el grupo, el abogado y el compromiso presupuestario de la orden de compra.')
+            ->modalDescription('Registre o corrija el plazo, grupo, el abogado y el compromiso presupuestario de la orden de compra.')
             ->modalSubmitActionLabel('Guardar')
             ->schema($this->camposDatosOrden($proceso))
             ->action(function (array $data) use ($servicio, $proceso, $usuario) {

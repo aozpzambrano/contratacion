@@ -50,3 +50,9 @@ Sin cambios de base de datos.
 
 ## Décima tanda (19/12)
 - Grupo, abogado, compromiso presupuestario y plazo de la orden de compra también los edita el **Contractual** y el **Jefe de Administradores de Contrato** mientras el proceso está en «Asignación de administrador» (acción «Datos de la orden de compra»). En «Administración de contrato» sigue siendo solo el Administrador de Contrato asignado, y el seguimiento (multas, suspensión, trámite de pago) es solo suyo.
+
+## Undécima tanda (27k): textos del Administrador de Contrato
+
+- «Datos de la orden de compra»: la descripción nombra también el plazo.
+- «Cerrar en el sistema SOCE» y «Modificar las entregas del contrato»: solo queda el texto indicado (sin la frase sobre el cierre del analista ni la de la suma de porcentajes).
+- «Cargar archivo de entregas»: se retira la ayuda «Elija la etapa para ver qué hace.»; la descripción de la orden de distribución queda con el texto acordado y ya no se pide el PDF «Orden de distribución legalizada» (la etapa de liberación sigue pidiendo sus actas PDF).

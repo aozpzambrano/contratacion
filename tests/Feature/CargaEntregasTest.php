@@ -176,6 +176,20 @@ class CargaEntregasTest extends TestCase
         $this->assertSame(1, DB::table('auditoria')->where('evento', 'distribucion.carga_masiva')->count());
     }
 
+    public function test_la_orden_no_pide_pdf_y_se_carga_solo_con_el_excel(): void
+    {
+        $cfg = $this->carga->etapa('orden');
+        $this->assertFalse($cfg['pdf_obligatorio']);
+        $this->assertFalse($cfg['pdf_visible']);
+        $this->assertStringNotContainsString('PDF', $cfg['descripcion']);
+
+        $r = $this->carga->cargar($this->proceso, $this->administrador, 'orden', $this->xlsxTemporal($this->filas($this->todasConDatos()), 'orden.xlsx'), []);
+
+        $this->assertSame(4, $r['actualizadas']);
+        $this->assertSame(4, DB::table('distribucion_parciales')->where('estado', 'EN_TRANSITO')->count());
+        $this->assertSame(0, DB::table('documentos as d')->join('tipos_documento as t', 't.id', '=', 'd.tipo_documento_id')->where('t.codigo', 'ORDEN_DISTRIBUCION')->count());
+    }
+
     public function test_acepta_fechas_como_numero_de_serie_iso_y_con_guiones(): void
     {
         $serie = (new \DateTimeImmutable('2026-12-20'))->diff(new \DateTimeImmutable('1899-12-30'))->days;
