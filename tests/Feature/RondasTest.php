@@ -116,6 +116,57 @@ class RondasTest extends TestCase
         $this->assertTrue($this->rondas->elegibles($this->ronda, $this->unidad)->isEmpty());
     }
 
+    public function test_el_administrador_de_datos_registra_el_memorando_con_procesos_en_cualquier_estado(): void
+    {
+        $datos = User::factory()->conRoles('CARGA_DATOS')->create();
+        $legalizado = $this->procesoListo($this->ronda, 'Legalizado');
+        $enRevision = $this->procesoListo($this->ronda, 'Aun sin remitir', false);
+        $this->assertSame('LEGALIZADO', $legalizado->estadoProceso->codigo);
+        $this->assertNotSame('LEGALIZADO', $enRevision->estadoProceso->codigo);
+        $tipo = TipoProceso::value('id');
+
+        // el Jefe solo ve los legalizados; el Administrador de datos, todos los que no tienen memorando, sin aviso de pendientes
+        $this->assertSame([$legalizado->id], $this->rondas->elegibles($this->ronda, $this->jefe, $tipo)->modelKeys());
+        $this->assertEqualsCanonicalizing([$legalizado->id, $enRevision->id], $this->rondas->elegibles($this->ronda, $datos, $tipo)->modelKeys());
+        $this->assertNull($this->rondas->mensajePendientes($this->ronda, $datos, $tipo, []));
+        $this->assertTrue($this->rondas->puedeRegistrar($this->ronda, $datos));
+
+        $solicitud = $this->registrar([$legalizado->id, $enRevision->id], $datos, [24, 48], 'AIL-DATOS-001-M');
+        $this->assertTrue((bool) $solicitud->fresh()->carga_datos);
+        $this->assertSame(2, DB::table('solicitud_ronda_procesos')->where('solicitud_id', $solicitud->id)->count());
+
+        foreach ([$legalizado, $enRevision] as $p) {
+            $propia = DB::table('solicitudes_publicacion')->where('proceso_id', $p->id)->where('estado', 'remitida')->first();
+            $this->assertNotNull($propia, 'cada proceso queda con su solicitud de publicación');
+            $this->assertSame('AIL-DATOS-001-M', $propia->numero_memorando);
+            $doc = Documento::with('estadoDocumento')->findOrFail($propia->memorando_documento_id);
+            $this->assertSame('LEGALIZADO', $doc->estadoDocumento->codigo);
+            $this->assertSame([24, 48], DB::table('solicitud_publicacion_detalle')->where('solicitud_id', $propia->id)->orderBy('numero_publicacion')->pluck('horas')->map(fn ($h) => (int) $h)->all());
+        }
+        // el Administrador de datos no mueve el flujo: ningún proceso cambia de estado
+        $this->assertSame('LEGALIZADO', $legalizado->fresh()->estadoProceso->codigo);
+        $this->assertSame($enRevision->estadoProceso->codigo, $enRevision->fresh()->estadoProceso->codigo);
+        $this->assertSame(1, DB::table('auditoria')->where('evento', 'ronda.solicitud_registrada')->count());
+    }
+
+    public function test_el_administrador_de_datos_no_incluye_procesos_con_memorando_ni_de_otra_ronda(): void
+    {
+        $datos = User::factory()->conRoles('CARGA_DATOS')->create();
+        $p = $this->procesoListo($this->ronda, 'Uno', false);
+        $otraRonda = Ronda::create(['nombre' => 'Ronda 2', 'anio' => 2026, 'descripcion' => 'Otro convenio', 'activa' => true]);
+        $deOtra = $this->procesoListo($otraRonda, 'De otra ronda', false);
+
+        $this->registrar([$p->id], $datos);
+        foreach ([[$p->id, 'no puede incluirse'], [$deOtra->id, 'no puede incluirse']] as [$id, $mensaje]) {
+            try {
+                $this->registrar([$id], $datos, [24], 'AIL-DATOS-002-M');
+                $this->fail('debió rechazarse');
+            } catch (DomainException $e) {
+                $this->assertStringContainsString($mensaje, $e->getMessage());
+            }
+        }
+    }
+
     public function test_validaciones_de_la_solicitud(): void
     {
         $a = $this->procesoListo($this->ronda);

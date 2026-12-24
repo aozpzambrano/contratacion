@@ -65,9 +65,19 @@ class ServicioRonda
      */
     public function elegibles(Ronda $ronda, User $usuario, ?int $tipoProcesoId = null): Collection
     {
+        // el Administrador de datos incluye procesos en cualquier estado (carga de datos reales ya avanzados en el flujo)
+        if ($this->esCargaDatos($usuario)) {
+            return $this->sinMemorando($ronda, $usuario, $tipoProcesoId)->get();
+        }
+
         return $this->sinMemorando($ronda, $usuario, $tipoProcesoId)
             ->whereHas('estadoProceso', fn ($q) => $q->where('codigo', self::ESTADO_LISTO))
             ->get();
+    }
+
+    public function esCargaDatos(User $usuario): bool
+    {
+        return $usuario->tieneRol(Proceso::ROL_CARGA_DATOS);
     }
 
     /**
@@ -78,6 +88,10 @@ class ServicioRonda
      */
     public function pendientes(Ronda $ronda, User $usuario, ?int $tipoProcesoId): Collection
     {
+        if ($this->esCargaDatos($usuario)) {
+            return new Collection;
+        }
+
         return $this->sinMemorando($ronda, $usuario, $tipoProcesoId)
             ->whereHas('estadoProceso', fn ($q) => $q->where('codigo', '!=', self::ESTADO_LISTO))
             ->get();
@@ -92,6 +106,9 @@ class ServicioRonda
      */
     public function mensajePendientes(Ronda $ronda, User $usuario, ?int $tipoProcesoId, array $seleccionados = []): ?string
     {
+        if ($this->esCargaDatos($usuario)) {
+            return null; // el Administrador de datos registra el memorando de los procesos que indique, sin aviso de pendientes
+        }
         $seleccionados = array_map('intval', $seleccionados);
         $fuera = $this->sinMemorando($ronda, $usuario, $tipoProcesoId)->with('estadoProceso')->orderBy('id')->get()
             ->reject(fn (Proceso $p) => in_array($p->id, $seleccionados, true));
@@ -130,6 +147,7 @@ class ServicioRonda
         $temporal = (string) ($memorando[0] ?? '');
         $definitivo = null;
         $copias = [];
+        $datos = $this->esCargaDatos($usuario);
 
         try {
             if (! $usuario->tienePermiso(self::PERMISO)) {
@@ -147,7 +165,9 @@ class ServicioRonda
             $elegibles = $this->elegibles($ronda, $usuario, $tipo->id)->keyBy('id');
             foreach ($procesoIds as $id) {
                 if (! $elegibles->has($id)) {
-                    throw new DomainException("El proceso N.° {$id} no está listo para incluirse: debe ser de esta ronda y de este tipo, estar «Legalizado» (la unidad ya remitió sus documentos) y no tener ya un memorando de solicitud de publicación.");
+                    throw new DomainException($datos
+                        ? "El proceso N.° {$id} no puede incluirse: debe ser de esta ronda y de este tipo y no tener ya un memorando de solicitud de publicación."
+                        : "El proceso N.° {$id} no está listo para incluirse: debe ser de esta ronda y de este tipo, estar «Legalizado» (la unidad ya remitió sus documentos) y no tener ya un memorando de solicitud de publicación.");
                 }
             }
 
@@ -158,7 +178,7 @@ class ServicioRonda
 
             $this->validarMemorando($temporal, (string) ($memorando[1] ?? ''));
 
-            $solicitud = DB::transaction(function () use ($ronda, $tipo, $usuario, $procesoIds, $memorando, $numeroMemorando, $horas, $soloSinOfertas, $disco, $temporal, $elegibles, $confirmaPendientes, &$definitivo, &$copias) {
+            $solicitud = DB::transaction(function () use ($ronda, $tipo, $usuario, $procesoIds, $memorando, $numeroMemorando, $horas, $soloSinOfertas, $disco, $temporal, $elegibles, $confirmaPendientes, $datos, &$definitivo, &$copias) {
                 $definitivo = "rondas/{$ronda->id}/solicitudes/".Str::uuid().'.pdf';
                 $disco->move($temporal, $definitivo);
 
@@ -169,6 +189,7 @@ class ServicioRonda
                     'archivo_ruta' => $definitivo,
                     'archivo_nombre' => ($memorando[1] ?? '') ?: basename($definitivo),
                     'registrada_por' => $usuario->id,
+                    'carga_datos' => $datos,
                 ]);
                 foreach ($horas as $i => $h) {
                     DB::table('solicitud_ronda_detalle')->insert(['solicitud_id' => $id, 'numero_publicacion' => $i + 1, 'horas' => $h, 'solo_si_sin_ofertas' => $soloSinOfertas[$i]]);
@@ -188,7 +209,9 @@ class ServicioRonda
                     $doc = $this->documentos->guardarInterno(
                         $proceso, $tipoMemorando, "Memorando N.° {$numeroMemorando}", $copia, ($memorando[1] ?? '') ?: basename($definitivo), null, $usuario
                     );
-                    DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_memorando_ronda', $usuario->id, null]);
+                    if ($doc->estadoDocumento?->codigo !== 'LEGALIZADO') { // lo que sube el Administrador de datos ya nace legalizado
+                        DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_memorando_ronda', $usuario->id, null]);
+                    }
 
                     $solicitudProceso = DB::table('solicitudes_publicacion')->insertGetId([
                         'proceso_id' => $proceso->id,
@@ -208,6 +231,7 @@ class ServicioRonda
                     'entidad' => 'rondas_contratacion',
                     'entidad_id' => $ronda->id,
                     'valores_nuevos' => json_encode([
+                        'carga_datos' => $datos,
                         'solicitud_id' => $id,
                         'tipo_proceso_id' => $tipo->id,
                         'numero_memorando' => $numeroMemorando,
@@ -223,7 +247,7 @@ class ServicioRonda
 
             // Procesos cuyo analista ya estaba asignado: pasan a Para publicar y reciben su numero (no se deshace el memorando si uno falla)
             $publicados = 0;
-            foreach ($procesoIds as $procesoId) {
+            foreach ($datos ? [] : $procesoIds as $procesoId) { // el Administrador de datos no mueve el flujo
                 try {
                     if ($this->procesos->publicarSiYaTieneAnalista($elegibles->get($procesoId), $usuario)) {
                         $publicados++;

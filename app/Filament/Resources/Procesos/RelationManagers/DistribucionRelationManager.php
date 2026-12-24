@@ -37,6 +37,10 @@ class DistribucionRelationManager extends RelationManager
         if (auth()->user()?->tieneRol('UNIDAD_REQUIRENTE')) {
             return false;
         }
+        // el Administrador de datos la ve siempre que el proceso tenga ítems: ahí comprueba qué ítems ya tienen distribución y la carga
+        if (auth()->user()?->tieneRol(\App\Models\Proceso::ROL_CARGA_DATOS)) {
+            return \Illuminate\Support\Facades\DB::table('proceso_items')->where('proceso_id', $ownerRecord->getKey())->exists();
+        }
 
         return \Illuminate\Support\Facades\DB::table('distribuciones')->where('proceso_id', $ownerRecord->getKey())->exists();
     }
@@ -58,6 +62,10 @@ class DistribucionRelationManager extends RelationManager
                 TextColumn::make('cum')->label('CUM/CUDIM'),
                 TextColumn::make('descripcion')->label('Ítem')->wrap()->limit(80),
                 TextColumn::make('cantidad')->label('Cantidad del ítem')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
+                TextColumn::make('estado_distribucion')->label('Distribución')->badge()
+                    ->visible(fn () => auth()->user()?->tieneRol(\App\Models\Proceso::ROL_CARGA_DATOS) ?? false)
+                    ->state(fn (ProcesoItem $record) => $record->distribucion ? 'Registrada' : 'Sin distribución')
+                    ->color(fn (string $state) => $state === 'Registrada' ? 'success' : 'warning'),
                 TextColumn::make('distribucion.total_establecimientos')->label('Establecimientos')->placeholder('-')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
                 TextColumn::make('distribucion.numero_entregas')->label('Entregas (parciales)')->placeholder('-'),
                 TextColumn::make('avance')->label('Avance de entregas')
@@ -88,6 +96,40 @@ class DistribucionRelationManager extends RelationManager
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Cerrar')
                     ->modalWidth('7xl'),
+                Action::make('cargar_datos')
+                    ->label('Cargar distribución')
+                    ->icon('heroicon-o-arrow-up-tray')
+                    ->visible(fn (ProcesoItem $record) => $record->distribucion === null
+                        && app(ServicioDistribucion::class)->puedeCargarDatos(auth()->user()))
+                    ->modalHeading(fn (ProcesoItem $record) => "Cargar la distribución del ítem {$record->cum}")
+                    ->modalDescription('Suba el Excel (.xlsx) del distributivo de este ítem. Se valida completo, igual que al remitir los documentos; si algo no cuadra no se guarda nada.')
+                    ->modalSubmitActionLabel('Cargar')
+                    ->schema([
+                        FileUpload::make('archivo')
+                            ->label('Distributivo (Excel .xlsx)')
+                            ->disk(ServicioDocumento::DISCO)
+                            ->directory('temporal')
+                            ->visibility('private')
+                            ->acceptedFileTypes(TipoDocumento::where('codigo', 'DISTRIBUTIVO')->first()?->mimesPermitidos()
+                                ?: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                            ->storeFileNamesIn('nombre_original')
+                            ->required(),
+                    ])
+                    ->action(function (array $data, ProcesoItem $record) {
+                        $ruta = is_array($data['archivo']) ? (string) array_values($data['archivo'])[0] : (string) $data['archivo'];
+                        $nombre = $data['nombre_original'] ?? basename($ruta);
+                        $nombre = is_array($nombre) ? (string) array_values($nombre)[0] : (string) $nombre;
+                        try {
+                            app(ServicioDistribucion::class)->cargarDatos($this->getOwnerRecord(), $record, auth()->user(), $ruta, $nombre);
+                        } catch (DomainException $e) {
+                            Notification::make()->title('No se cargó la distribución')
+                                ->body(new HtmlString(nl2br(e($e->getMessage()))))->danger()->persistent()->send();
+
+                            return;
+                        }
+                        Notification::make()->title('Distribución cargada')->success()->send();
+                        $this->redirect(ViewProceso::getUrl(['record' => $this->getOwnerRecord()]), navigate: false);
+                    }),
                 Action::make('reemplazar')
                     ->label('Reemplazar distribución')
                     ->icon('heroicon-o-arrow-path')

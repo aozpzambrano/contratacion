@@ -182,7 +182,9 @@ class CargaDocumentosPrueba
             @unlink(rtrim($this->raizDisco, '/') . '/' . $a['ruta']);
         }
         foreach ($vacias as $v) {
-            @unlink(rtrim($this->raizDisco, '/') . '/' . $v['archivo_ruta']);
+            if ($v['archivo_ruta'] !== null) {
+                @unlink(rtrim($this->raizDisco, '/') . '/' . $v['archivo_ruta']);
+            }
         }
 
         return ['documentos' => $n, 'archivos' => $m];

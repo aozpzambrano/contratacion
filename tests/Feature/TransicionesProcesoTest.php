@@ -69,7 +69,7 @@ class TransicionesProcesoTest extends TestCase
         $correccion = DB::table('estados_proceso')->where('codigo', 'EN_CORRECCION')->value('id');
         $base = ['estado_origen_id' => $inicio, 'permiso_id' => $permiso, 'activo' => true];
         DB::table('transiciones_proceso')->insert([
-            $base + ['codigo' => 'zz_prueba', 'nombre' => 'Generica', 'estado_destino_id' => $revision],
+            $base + ['codigo' => 'zz_prueba', 'nombre' => 'Generica', 'estado_destino_id' => $revision, 'tipo_proceso_id' => null],
             $base + ['codigo' => 'zz_prueba', 'nombre' => 'Tipo B', 'estado_destino_id' => $correccion, 'tipo_proceso_id' => $tipoB],
             $base + ['codigo' => 'zz_solo_b', 'nombre' => 'Solo B', 'estado_destino_id' => $correccion, 'tipo_proceso_id' => $tipoB],
         ]);

@@ -731,6 +731,31 @@ BEGIN
         'la transicion del tipo B prevalece sobre la generica con el mismo codigo');
 END $tipo$;
 
+-- Memorando de ronda del Administrador de datos: procesos en cualquier estado y, en la carga inicial, sin PDF
+DO $datos$
+DECLARE
+    u bigint; v_ronda bigint; v_tp bigint; v_mac bigint; v_ini bigint; v_p bigint; v_s1 bigint; v_s2 bigint;
+BEGIN
+    SELECT id INTO u FROM users WHERE email='tipo@t.ec';
+    SELECT id INTO v_ronda FROM rondas_contratacion WHERE nombre='Ronda de pruebas';
+    SELECT id INTO v_tp FROM tipos_proceso ORDER BY id LIMIT 1;
+    SELECT id INTO v_mac FROM estados_macro WHERE codigo='PREPARATORIA';
+    SELECT id INTO v_ini FROM estados_proceso WHERE codigo='INICIO';
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+        VALUES (v_tp,'Proceso en INICIO para memorando de datos',v_mac,v_ini,u,v_ronda) RETURNING id INTO v_p;
+
+    -- el memorando normal exige PDF y proceso Legalizado
+    PERFORM pg_temp.falla(format($f$INSERT INTO solicitudes_publicacion_ronda (ronda_id,tipo_proceso_id,numero_memorando,registrada_por) VALUES (%s,%s,'M-1',%s)$f$,v_ronda,v_tp,u),'archivo_ck');
+    INSERT INTO solicitudes_publicacion_ronda (ronda_id,tipo_proceso_id,numero_memorando,archivo_ruta,archivo_nombre,registrada_por) VALUES (v_ronda,v_tp,'M-1','a.pdf','a.pdf',u) RETURNING id INTO v_s1;
+    PERFORM pg_temp.falla(format('INSERT INTO solicitud_ronda_procesos (solicitud_id,proceso_id) VALUES (%s,%s)',v_s1,v_p),'debe estar Legalizado');
+
+    -- el del Administrador de datos acepta cualquier estado y no necesita PDF
+    INSERT INTO solicitudes_publicacion_ronda (ronda_id,tipo_proceso_id,numero_memorando,registrada_por,carga_datos) VALUES (v_ronda,v_tp,'M-2',u,true) RETURNING id INTO v_s2;
+    INSERT INTO solicitud_ronda_procesos (solicitud_id,proceso_id) VALUES (v_s2,v_p);
+    PERFORM pg_temp.verifica((SELECT count(*) FROM solicitud_ronda_procesos WHERE proceso_id=v_p)=1,
+        'memorando de datos: el proceso en INICIO se incluye sin PDF');
+END $datos$;
+
 -- Consulta de todas las vistas (falla si alguna esta mal definida)
 DO $$
 DECLARE v text;

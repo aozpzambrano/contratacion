@@ -262,6 +262,102 @@ class CargaDatosTest extends TestCase
         $servicio->guardarOrdenCompra($p, $this->datos, ['multas' => ['estado' => 'APLICADA', 'observacion' => '']] + $orden);
     }
 
+    public function test_carga_y_reemplaza_la_necesidad_finalizada_de_una_publicacion(): void
+    {
+        $servicio = app(ServicioCorreccionDatos::class);
+        $p = $this->enEstado($this->proceso($this->unidad), 'PUBLICADO', 'PRECONTRACTUAL');
+        $datos = ['necesidad' => 'NIC-001', 'fecha_publicacion' => '2026-05-04 09:00:00', 'fecha_limite' => '2026-05-06 17:00:00'];
+        $pub = $servicio->guardarPublicacion($p, $this->datos, null, $datos);
+        $this->assertNull(DB::table('publicaciones')->where('id', $pub->id)->value('necesidad_finalizada_documento_id'));
+
+        $doc = $servicio->cargarNecesidadFinalizada($p, $this->datos, $pub->id, $this->pdfTemporal('necesidad1.pdf', "%PDF-1.4\nuno"));
+        $this->assertSame((int) $doc->id, (int) DB::table('publicaciones')->where('id', $pub->id)->value('necesidad_finalizada_documento_id'));
+        $this->assertSame('LEGALIZADO', $this->estadoDocumento($doc));
+        $this->assertSame('NECESIDAD_CONTRATACION_FINALIZADA', $doc->fresh('tipoDocumento')->tipoDocumento->codigo);
+        $this->assertStringContainsString('Publicación N.° 1', $doc->titulo);
+
+        // reemplazo: la publicación apunta al nuevo y el anterior queda anulado
+        $nuevo = $servicio->cargarNecesidadFinalizada($p, $this->datos, $pub->id, $this->pdfTemporal('necesidad2.pdf', "%PDF-1.4\ndos"));
+        $this->assertSame((int) $nuevo->id, (int) DB::table('publicaciones')->where('id', $pub->id)->value('necesidad_finalizada_documento_id'));
+        $this->assertSame('ANULADO', $this->estadoDocumento($doc));
+        $this->assertSame('LEGALIZADO', $this->estadoDocumento($nuevo));
+        $this->assertSame(2, DB::table('auditoria')->where('evento', 'datos.necesidad_finalizada_cargada')->count());
+    }
+
+    public function test_la_necesidad_finalizada_exige_permiso_publicacion_del_proceso_y_estado_publicado(): void
+    {
+        $servicio = app(ServicioCorreccionDatos::class);
+        $publicado = $this->enEstado($this->proceso($this->unidad, 'a'), 'PUBLICADO', 'PRECONTRACTUAL');
+        $otro = $this->enEstado($this->proceso($this->unidad, 'b'), 'PUBLICADO', 'PRECONTRACTUAL');
+        $datos = ['necesidad' => 'NIC-001', 'fecha_publicacion' => '2026-05-04 09:00:00', 'fecha_limite' => '2026-05-06 17:00:00'];
+        $pub = $servicio->guardarPublicacion($publicado, $this->datos, null, $datos);
+
+        $casos = [
+            'sin permiso' => [fn () => $servicio->cargarNecesidadFinalizada($publicado, $this->analista, $pub->id, $this->pdfTemporal('n.pdf')), 'No tiene permiso'],
+            'publicación de otro proceso' => [fn () => $servicio->cargarNecesidadFinalizada($otro, $this->datos, $pub->id, $this->pdfTemporal('n.pdf')), 'no pertenece'],
+            'proceso que no llegó a publicado' => [function () use ($servicio) {
+                $p = $this->enEstado($this->proceso($this->unidad, 'c'), 'INICIO', 'PREPARATORIA');
+                $servicio->cargarNecesidadFinalizada($p, $this->datos, 1, $this->pdfTemporal('n.pdf'));
+            }, 'todavía no llegó'],
+        ];
+        foreach ($casos as $nombre => [$accion, $mensaje]) {
+            try {
+                $accion();
+                $this->fail("{$nombre}: debió rechazarse");
+            } catch (\DomainException $e) {
+                $this->assertStringContainsString($mensaje, $e->getMessage(), $nombre);
+            }
+        }
+        $this->assertNull(DB::table('publicaciones')->where('id', $pub->id)->value('necesidad_finalizada_documento_id'));
+    }
+
+    public function test_el_administrador_de_datos_carga_el_distributivo_de_un_item_y_ve_cuales_faltan(): void
+    {
+        $this->establecimientosPrueba();
+        $p = $this->enEstado($this->proceso($this->unidad), 'PUBLICADO', 'PRECONTRACTUAL');
+        $x = \App\Models\ProcesoItem::findOrFail($this->itemDelProceso($p, 'CUM-X', 100)->id);
+        $y = \App\Models\ProcesoItem::findOrFail($this->itemDelProceso($p, 'CUM-Y', 50)->id);
+        $servicio = app(\App\Services\ServicioDistribucion::class);
+        $encabezado = ['CUM/CUDIM', 'DESCRIPCIÓN', 'MED/DM', 'UNICODIGO', 'ESTABLECIMIENTO', 'CANTIDAD REQUERIDA', 'PARCIAL 1', 'PARCIAL 2'];
+        $excel = fn (string $cum, int $total) => $this->xlsxTemporal([$encabezado, [$cum, 'Item', 'MED', 'T0001', 'EST', $total, $total, 0]], "{$cum}.xlsx");
+
+        // la pestaña aparece aunque no haya distribuciones, y la unidad requirente no la ve
+        $this->actingAs($this->datos);
+        $this->assertTrue(\App\Filament\Resources\Procesos\RelationManagers\DistribucionRelationManager::canViewForRecord($p->fresh(), \App\Filament\Resources\Procesos\Pages\ViewProceso::class));
+        $this->actingAs($this->unidad);
+        $this->assertFalse(\App\Filament\Resources\Procesos\RelationManagers\DistribucionRelationManager::canViewForRecord($p->fresh(), \App\Filament\Resources\Procesos\Pages\ViewProceso::class));
+        $this->assertFalse($servicio->puedeCargarDatos($this->analista));
+
+        // el Distributivo ya no se ofrece como documento suelto al Administrador de datos
+        $this->assertFalse(app(ServicioDocumento::class)->tiposDisponibles($p->fresh(), $this->datos)->has((int) TipoDocumento::where('codigo', 'DISTRIBUTIVO')->value('id')));
+
+        // un archivo de otro CUM no se acepta en el ítem
+        try {
+            [$ruta, $nombre] = $excel('CUM-Y', 50);
+            $servicio->cargarDatos($p->fresh(), $x, $this->datos, $ruta, $nombre);
+            $this->fail('debió rechazarse');
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('CUM-Y', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('distribuciones')->count());
+
+        [$ruta, $nombre] = $excel('CUM-X', 100);
+        $d = $servicio->cargarDatos($p->fresh(), $x, $this->datos, $ruta, $nombre);
+        $this->assertSame((int) $x->id, (int) $d->proceso_item_id);
+        $this->assertSame(1, (int) $d->total_establecimientos);
+        $this->assertSame(1, DB::table('distribuciones')->count());
+        $this->assertNull($y->fresh()->distribucion);
+
+        // ya tiene distribución: se reemplaza, no se vuelve a cargar
+        [$ruta, $nombre] = $excel('CUM-X', 100);
+        try {
+            $servicio->cargarDatos($p->fresh(), $x->fresh(), $this->datos, $ruta, $nombre);
+            $this->fail('debió rechazarse');
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('Reemplazar', $e->getMessage());
+        }
+    }
+
     public function test_publicacion_exige_fecha_limite_posterior(): void
     {
         $p = $this->enEstado($this->proceso($this->unidad), 'PUBLICADO', 'PRECONTRACTUAL');

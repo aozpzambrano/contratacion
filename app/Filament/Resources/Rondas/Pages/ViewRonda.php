@@ -94,6 +94,9 @@ class ViewRonda extends ViewRecord
             ? $servicio->mensajePendientes($ronda, $usuario, (int) $get('tipo_proceso_id'), (array) ($get('procesos') ?? []))
             : null;
 
+        // El Administrador de datos incluye procesos en cualquier estado y los marca uno a uno (no vienen marcados)
+        $datos = $servicio->esCargaDatos($usuario);
+
         $campos = [
             Select::make('tipo_proceso_id')
                 ->label('Tipo de proceso')
@@ -101,19 +104,25 @@ class ViewRonda extends ViewRecord
                 // con un tipo ya elegido al abrir el formulario, sus procesos salen marcados desde el inicio
                 ->default(fn () => array_key_first($servicio->tiposElegibles($ronda, $usuario)))
                 ->live()
-                ->afterStateUpdated(fn (Set $set, $state) => $set('procesos', $state
+                ->afterStateUpdated(fn (Set $set, $state) => $set('procesos', $state && ! $datos
                     ? $servicio->elegibles($ronda, $usuario, (int) $state)->pluck('id')->map(fn ($id) => (string) $id)->all()
                     : []))
                 ->required(),
             CheckboxList::make('procesos')
                 ->label('Procesos que incluye el memorando')
-                ->helperText('Marque los procesos que corresponden a este memorando. Solo aparecen los que la unidad ya remitió con sus documentos legalizados.')
+                ->helperText($datos
+                    ? 'Marque los procesos que corresponden a este memorando, en cualquier estado en que estén. Aparecen los de la ronda y el tipo que aún no tienen memorando.'
+                    : 'Marque los procesos que corresponden a este memorando. Solo aparecen los que la unidad ya remitió con sus documentos legalizados.')
                 ->live()
+                ->searchable($datos)
+                ->bulkToggleable($datos)
                 ->options(fn (Get $get) => $get('tipo_proceso_id')
                     ? $servicio->elegibles($ronda, $usuario, (int) $get('tipo_proceso_id'))
-                        ->mapWithKeys(fn ($p) => [$p->id => \Illuminate\Support\Str::limit((string) $p->objeto_contratacion, 120)])->all()
+                        ->mapWithKeys(fn ($p) => [$p->id => $datos
+                            ? ($p->codigo ?: 'Sin código').' — '.\Illuminate\Support\Str::limit((string) $p->objeto_contratacion, 90).' ('.$p->estadoProceso?->nombre.')'
+                            : \Illuminate\Support\Str::limit((string) $p->objeto_contratacion, 120)])->all()
                     : [])
-                ->default(fn () => ($tipo = array_key_first($servicio->tiposElegibles($ronda, $usuario)))
+                ->default(fn () => ! $datos && ($tipo = array_key_first($servicio->tiposElegibles($ronda, $usuario)))
                     ? $servicio->elegibles($ronda, $usuario, (int) $tipo)->pluck('id')->map(fn ($id) => (string) $id)->all()
                     : [])
                 ->required(),

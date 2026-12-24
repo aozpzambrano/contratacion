@@ -260,7 +260,8 @@ class ServicioDocumento
                 ->whereHas('estadoDocumento', fn ($q) => $q->where('grupo', '<>', 'anulado'))->pluck('tipo_documento_id');
             $avance = app(ServicioCorreccionDatos::class);
 
-            return TipoDocumento::query()->where('activo', true)
+            // el Distributivo se carga desde la pestaña «Distribución» (genera la distribución por establecimiento)
+            return TipoDocumento::query()->where('activo', true)->where('codigo', '!=', 'DISTRIBUTIVO')
                 ->where(fn ($q) => $q->where('permite_multiples', true)->orWhereNotIn('id', $cargados))
                 ->orderBy('nombre')->get()
                 ->filter(fn (TipoDocumento $t) => $avance->alcanzado($proceso, $avance->estadoMinimoDelTipo($t)))
@@ -550,6 +551,11 @@ class ServicioDocumento
     {
         $documento = $this->guardarInterno($proceso, $tipo, $titulo, $rutaTemporal, $nombreOriginal, null, $usuario);
         $documento->refresh();
+
+        // lo que sube el Administrador de datos ya nace legalizado (con su legalizacion registrada)
+        if ($this->esCargaDatos($usuario)) {
+            return $documento;
+        }
 
         DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$documento->id, 'registrar_sin_revision', $usuario->id, null]);
 

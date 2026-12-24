@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Documento;
 use App\Models\Oferta;
 use App\Models\Proceso;
 use App\Models\Proveedor;
@@ -194,6 +195,54 @@ class ServicioCorreccionDatos
             });
         } catch (QueryException $e) {
             throw new DomainException($this->mensaje($e, 'No se pudo guardar la publicación.'), 0, $e);
+        }
+    }
+
+    /**
+     * Carga (o reemplaza) la «Necesidad de Contratación Finalizada» de una publicación: PDF legalizado enlazado a la publicación,
+     * para que salga en el .zip de las ofertas. Si la publicación ya tenía una, queda anulada con el motivo del reemplazo.
+     *
+     * @param  array{0: string, 1: string}  $archivo  [ruta temporal, nombre original]
+     */
+    public function cargarNecesidadFinalizada(Proceso $proceso, User $usuario, int $publicacionId, array $archivo): Documento
+    {
+        if (! $this->puedePublicaciones($usuario)) {
+            throw new DomainException('No tiene permiso para registrar o corregir publicaciones.');
+        }
+        $this->exigirEstado($proceso, 'PUBLICADO', 'la necesidad de contratación finalizada');
+
+        $publicacion = DB::table('publicaciones')->where('id', $publicacionId)->where('proceso_id', $proceso->id)->first()
+            ?? throw new DomainException('La publicación no pertenece a este proceso.');
+        $tipo = TipoDocumento::where('codigo', ServicioOferta::TIPO_NECESIDAD)->where('activo', true)->first()
+            ?? throw new DomainException('El tipo de documento «Necesidad de contratación finalizada» no está disponible.');
+        if (blank($archivo[0] ?? null)) {
+            throw new DomainException('Seleccione el PDF de la Necesidad de Contratación Finalizada.');
+        }
+
+        try {
+            return DB::transaction(function () use ($proceso, $usuario, $publicacion, $tipo, $archivo) {
+                $anterior = $publicacion->necesidad_finalizada_documento_id ? Documento::find($publicacion->necesidad_finalizada_documento_id) : null;
+
+                $documento = app(ServicioDocumento::class)->registrarLegalizadoDirecto(
+                    $proceso, $tipo, 'Necesidad de Contratación Finalizada — Publicación N.° '.$publicacion->secuencia,
+                    $archivo[0], $archivo[1] ?? basename($archivo[0]), $usuario, 'registrar_legalizado'
+                );
+                DB::table('publicaciones')->where('id', $publicacion->id)->update([
+                    'necesidad_finalizada_documento_id' => $documento->id, 'updated_at' => DB::raw('now()'),
+                ]);
+                if ($anterior !== null && $anterior->estadoDocumento?->grupo !== 'anulado') {
+                    app(ServicioDocumento::class)->anularDocumento(
+                        $anterior->load('estadoDocumento'), $usuario, 'Reemplazada por una nueva Necesidad de Contratación Finalizada de la publicación N.° '.$publicacion->secuencia
+                    );
+                }
+                $this->auditar($usuario, 'datos.necesidad_finalizada_cargada', 'publicaciones', (int) $publicacion->id, [
+                    'proceso_id' => $proceso->id, 'documento_id' => $documento->id, 'reemplaza' => $anterior?->id,
+                ]);
+
+                return $documento;
+            });
+        } catch (QueryException $e) {
+            throw new DomainException($this->mensaje($e, 'No se pudo cargar la necesidad de contratación finalizada.'), 0, $e);
         }
     }
 

@@ -50,7 +50,7 @@ class ReponerArchivosPrueba extends Command
         // memorandos de ronda: su PDF esta en solicitudes_publicacion_ronda (no en «archivos»)
         $memorandos = [];
         foreach (DB::table('solicitudes_publicacion_ronda')->select('id', 'archivo_ruta', 'archivo_nombre')->orderBy('id')->cursor() as $m) {
-            if (! Storage::disk('documentos')->exists($m->archivo_ruta)) {
+            if ($m->archivo_ruta !== null && ! Storage::disk('documentos')->exists($m->archivo_ruta)) { // los de la carga inicial no tienen PDF
                 $memorandos[] = $m;
             }
         }

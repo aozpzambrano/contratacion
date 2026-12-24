@@ -109,6 +109,52 @@ class ServicioDistribucion
             && $this->esAnalistaDelProceso($proceso, $usuario);
     }
 
+    /** El Administrador de datos carga el distributivo de un item en cualquier estado del proceso (como la remision, pero sin el flujo). */
+    public function puedeCargarDatos(User $usuario): bool
+    {
+        return $usuario->activo && $usuario->tieneRol(Proceso::ROL_CARGA_DATOS) && $usuario->tienePermiso('distribucion.reemplazar');
+    }
+
+    /**
+     * Administrador de datos: carga el Excel del distributivo de un item que aun no tiene distribucion. Se valida completo como
+     * en la remision (si algo no cuadra no se guarda nada) y genera la distribucion por establecimiento.
+     */
+    public function cargarDatos(Proceso $proceso, ProcesoItem $item, User $usuario, string $ruta, string $nombre): Distribucion
+    {
+        $documentos = app(ServicioDocumento::class);
+        try {
+            if (! $this->puedeCargarDatos($usuario)) {
+                throw new DomainException('No puede cargar el distributivo de este proceso.');
+            }
+            if ((int) $item->proceso_id !== (int) $proceso->id) {
+                throw new DomainException('El ítem no pertenece al proceso.');
+            }
+            if (Distribucion::where('proceso_item_id', $item->id)->exists()) {
+                throw new DomainException('El ítem ya tiene distribución: use «Reemplazar distribución».');
+            }
+            $tipo = TipoDocumento::where('codigo', 'DISTRIBUTIVO')->where('activo', true)->first()
+                ?? throw new DomainException('El tipo de documento "Distributivo" no está disponible.');
+
+            $analisis = $this->analizar($proceso, [[$ruta, $nombre]], $tipo, [], (int) $item->id)[0];
+
+            return DB::transaction(function () use ($proceso, $item, $usuario, $ruta, $nombre, $analisis, $tipo, $documentos) {
+                // lo que sube el Administrador de datos ya nace legalizado
+                $doc = $documentos->guardarInterno($proceso, $tipo, "Distributivo {$analisis['cum']}", $ruta, $nombre ?: basename($ruta), null, $usuario);
+                if ($doc->estadoDocumento?->codigo !== 'LEGALIZADO') {
+                    DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
+                }
+
+                return $this->registrar($proceso, $doc, $analisis, $usuario);
+            });
+        } catch (QueryException $e) {
+            $this->descartar($ruta, $documentos);
+            throw new DomainException(trim(strtok(($e->getPrevious() ?? $e)->getMessage(), "\n")), 0, $e);
+        } catch (Throwable $e) {
+            $this->descartar($ruta, $documentos);
+            throw $e;
+        }
+    }
+
     /** Ultimo analista de Compras asignado al proceso (vigente o de una etapa anterior). */
     private function esAnalistaDelProceso(Proceso $proceso, User $usuario): bool
     {
@@ -163,7 +209,9 @@ class ServicioDistribucion
             DB::transaction(function () use ($proceso, $item, $usuario, $ruta, $nombre, $novedad, $anterior, $analisis, $tipo, $documentos) {
                 $numero = DB::table('distribucion_reemplazos')->where('proceso_item_id', $item->id)->count() + 1;
                 $doc = $documentos->guardarInterno($proceso, $tipo, "Distributivo {$analisis['cum']} (reemplazo {$numero})", $ruta, $nombre ?: basename($ruta), null, $usuario);
-                DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
+                if ($doc->estadoDocumento?->codigo !== 'LEGALIZADO') { // el Administrador de datos sube documentos ya legalizados
+                    DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
+                }
 
                 // se quita la distribucion anterior (la BD vuelve a comprobar los totales al confirmar)
                 DB::table('distribucion_parciales')
