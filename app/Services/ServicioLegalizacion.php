@@ -66,10 +66,12 @@ class ServicioLegalizacion
             ? DB::table('estados_proceso')->where('codigo', 'PARA_REPUBLICAR')->value('id')
             : $proceso->estado_proceso_id;
 
+        // por codigo prevalece la transicion del tipo del proceso sobre la generica
+        $transiciones = TransicionProceso::prevalecientes(
+            TransicionProceso::paraProceso($proceso)->where('estado_origen_id', $estadoOrigen)->whereIn('codigo', self::TRANSICIONES)->get()
+        )->pluck('id');
         $requeridos = DB::table('transicion_proceso_requisitos as rq')
-            ->join('transiciones_proceso as t', 't.id', '=', 'rq.transicion_id')
-            ->where('t.estado_origen_id', $estadoOrigen)
-            ->whereIn('t.codigo', self::TRANSICIONES)
+            ->whereIn('rq.transicion_id', $transiciones)
             ->pluck('rq.tipo_documento_id');
 
         $existentes = Documento::query()
@@ -89,8 +91,9 @@ class ServicioLegalizacion
      * @param  array<int, array<int, array{0: string, 1: string}>>  $adicionales  por id de tipo de documento: lista de [ruta temporal, nombre original]
      * @param  array<int, array{0: string, 1: string}>  $distributivos  uno o varios archivos Excel (.xlsx) del tipo Distributivo, uno por item; se validan completos y generan la distribucion por establecimiento; obligatorio si el proceso aun no tiene uno
      * @param  array{0?: string, 1?: string}  $personal  "Personal para designacion": un solo archivo PDF, Word o Excel; obligatorio en cada remision y en cada reapertura, como el memorando
+     * @param  array<int, bool>  $soloSinOfertas  por publicacion (misma posicion que $horas): true = solo se realiza si las anteriores no recibieron ofertas (desde la 2.a)
      */
-    public function remitir(Proceso $proceso, User $usuario, array $legalizados, array $memorando, string $numeroMemorando, array $horas, array $adicionales = [], array $distributivos = [], array $personal = []): void
+    public function remitir(Proceso $proceso, User $usuario, array $legalizados, array $memorando, string $numeroMemorando, array $horas, array $adicionales = [], array $distributivos = [], array $personal = [], array $soloSinOfertas = []): void
     {
         // Todo archivo del tipo Distributivo se trata igual (se valida y genera la distribucion), llegue por su campo o como adicional
         $tipoDistributivoId = TipoDocumento::where('codigo', self::TIPO_DISTRIBUTIVO)->value('id');
@@ -116,6 +119,7 @@ class ServicioLegalizacion
             if (! $sinMemorando) {
                 $numeroMemorando = trim($numeroMemorando);
                 $horas = $this->validarDatos($numeroMemorando, $horas);
+                $soloSinOfertas = $this->condiciones($horas, $soloSinOfertas);
             }
 
             $pendientes = $this->documentos->documentosPorLegalizar($proceso);
@@ -142,7 +146,7 @@ class ServicioLegalizacion
                 $distribuciones = app(ServicioDistribucion::class)->analizar($proceso, $distributivos, $tipoDistributivo);
             }
 
-            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $adicionales, $distributivos, $distribuciones, $personal, $sinMemorando) {
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $pendientes, $legalizados, $memorando, $tipoMemorando, $numeroMemorando, $horas, $soloSinOfertas, $adicionales, $distributivos, $distribuciones, $personal, $sinMemorando) {
                 // Reapertura: los datos del ciclo anterior quedan en el historial y se abre el ciclo nuevo
                 if ($transicion->codigo === self::REABRIR) {
                     $transicion = $this->abrirNuevoCiclo($proceso, $usuario, $transicion);
@@ -203,6 +207,7 @@ class ServicioLegalizacion
                             'solicitud_id' => $solicitudId,
                             'numero_publicacion' => $i + 1,
                             'horas' => $h,
+                            'solo_si_sin_ofertas' => $soloSinOfertas[$i] ?? false,
                         ]);
                     }
                 }
@@ -216,6 +221,7 @@ class ServicioLegalizacion
                         'solicitud_id' => $solicitudId,
                         'numero_memorando' => $sinMemorando ? null : $numeroMemorando,
                         'horas' => $sinMemorando ? [] : array_values($horas),
+                        'solo_si_sin_ofertas' => $sinMemorando ? [] : array_values($soloSinOfertas),
                     ]),
                 ]);
 
@@ -276,6 +282,33 @@ class ServicioLegalizacion
         }
 
         return $horas;
+    }
+
+    /**
+     * Condicion de cada publicacion: la 1.a nunca es condicionada; desde la 2.a se marca "solo si no se reciben ofertas".
+     *
+     * @param  array<int, int>  $horas
+     * @param  array<int, mixed>  $soloSinOfertas  misma posicion que $horas
+     * @return array<int, bool>
+     */
+    public function condiciones(array $horas, array $soloSinOfertas): array
+    {
+        $soloSinOfertas = array_values($soloSinOfertas);
+        $r = [];
+        foreach (array_values($horas) as $i => $h) {
+            $r[$i] = $i > 0 && filter_var($soloSinOfertas[$i] ?? false, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return $r;
+    }
+
+    /** Texto del memorando para una publicacion condicionada (n = 2..5): "Una vez efectuada la primera publicacion ... una segunda publicacion ...". */
+    public static function textoCondicion(int $n): string
+    {
+        $ordinal = [1 => 'primera', 2 => 'segunda', 3 => 'tercera', 4 => 'cuarta', 5 => 'quinta'];
+
+        return 'Una vez efectuada la '.($ordinal[$n - 1] ?? ($n - 1).'.ª').' publicación de la necesidad y de no haber recibido ofertas, se solicita realizar una '
+            .($ordinal[$n] ?? $n.'.ª').' publicación, a fin de continuar con el proceso correspondiente.';
     }
 
     /** Borra los temporales y los archivos definitivos de una remision que no se completo. */

@@ -35,7 +35,7 @@ class ServicioPublicacionNecesidad
     /** Publicaciones pedidas en el memorando (numero => "1.ª: 48 h (2 días)"). */
     public function publicaciones(SolicitudPublicacionRonda $solicitud): array
     {
-        return $solicitud->detalle->mapWithKeys(fn ($d) => [(int) $d->numero_publicacion => "Publicación {$d->numero_publicacion} (".\App\Models\SolicitudPublicacion::textoHoras((int) $d->horas).')'])->all();
+        return $solicitud->detalle->mapWithKeys(fn ($d) => [(int) $d->numero_publicacion => "Publicación {$d->numero_publicacion} (".\App\Models\SolicitudPublicacion::textoHoras((int) $d->horas).($d->solo_si_sin_ofertas ? ', solo si no se reciben ofertas' : '').')'])->all();
     }
 
     public function nombreArchivo(SolicitudPublicacionRonda $solicitud, int $numero): string

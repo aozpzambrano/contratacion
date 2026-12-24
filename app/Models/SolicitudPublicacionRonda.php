@@ -46,7 +46,7 @@ class SolicitudPublicacionRonda extends Model
     public function resumenPublicaciones(): string
     {
         return $this->detalle->map(
-            fn ($d) => "{$d->numero_publicacion}.ª: ".SolicitudPublicacion::textoHoras((int) $d->horas)
+            fn ($d) => "{$d->numero_publicacion}.ª: ".SolicitudPublicacion::textoHoras((int) $d->horas).($d->solo_si_sin_ofertas ? ' (solo si no hay ofertas)' : '')
         )->implode(' · ');
     }
 }

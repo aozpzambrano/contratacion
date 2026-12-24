@@ -45,11 +45,14 @@ class ServicioProceso
         $fase = $faseId ? Fase::whereKey($faseId)->value('codigo') : null;
         $asignado = $this->estaAsignado($proceso, $usuario);
 
-        return TransicionProceso::with(['permiso', 'estadoDestino'])
-            ->where('activo', true)
-            ->where('estado_origen_id', $proceso->estado_proceso_id)
-            ->orderBy('id')
-            ->get()
+        return TransicionProceso::prevalecientes(
+            TransicionProceso::with(['permiso', 'estadoDestino'])
+                ->paraProceso($proceso)
+                ->where('activo', true)
+                ->where('estado_origen_id', $proceso->estado_proceso_id)
+                ->orderBy('id')
+                ->get()
+        )
             ->filter(function (TransicionProceso $t) use ($proceso, $usuario, $asignado, $fase) {
                 $codigo = $t->permiso->codigo;
 
@@ -360,7 +363,7 @@ class ServicioProceso
             return;
         }
 
-        $autorizar = TransicionProceso::where('codigo', 'autorizar_publicacion')->firstOrFail();
+        $autorizar = TransicionProceso::paraProceso($proceso)->where('codigo', 'autorizar_publicacion')->orderByRaw('tipo_proceso_id is null')->firstOrFail();
         $this->aplicarTransicion($proceso, $autorizar, $analista, $comentario ?? "{$jefe?->name} asignó el proceso para su publicación");
 
         $proceso = $proceso->fresh();

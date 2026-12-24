@@ -50,10 +50,10 @@ class RequisitoTransicionResource extends Resource
                 ->schema([
                     Select::make('transicion_id')
                         ->label('Acción del proceso')
-                        ->options(fn () => TransicionProceso::with(['estadoOrigen', 'estadoDestino'])
+                        ->options(fn () => TransicionProceso::with(['estadoOrigen', 'estadoDestino', 'tipoProceso'])
                             ->where('activo', true)->orderBy('id')->get()
                             ->mapWithKeys(fn (TransicionProceso $t) => [
-                                $t->id => "{$t->nombre} ({$t->estadoOrigen?->nombre} → {$t->estadoDestino?->nombre})",
+                                $t->id => "{$t->nombre} ({$t->estadoOrigen?->nombre} → {$t->estadoDestino?->nombre})".($t->tipoProceso ? " · {$t->tipoProceso->nombre}" : ''),
                             ]))
                         ->searchable()
                         ->required()

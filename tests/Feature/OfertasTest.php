@@ -325,6 +325,52 @@ class OfertasTest extends TestCase
         $this->assertSame('remitir', $this->ofertas->decision($this->proceso->fresh()));
     }
 
+    public function test_la_segunda_publicacion_condicionada_se_omite_si_la_primera_recibio_alguna_oferta(): void
+    {
+        $this->condicionarSegundaPublicacion();
+        $this->registrar([$this->oferta('1790000000001', 'A', 1, 1)]);
+
+        $proceso = $this->proceso->fresh();
+        $this->assertSame('remitir', $this->ofertas->decision($proceso), '1 oferta y la 2.ª es solo si no hay ofertas: pasa a comisión');
+        $this->assertTrue($this->ofertas->puedeRemitir($proceso));
+        $this->assertFalse($this->ofertas->puedeDevolver($proceso));
+    }
+
+    public function test_la_segunda_publicacion_condicionada_se_hace_si_la_primera_no_recibio_ofertas(): void
+    {
+        $this->condicionarSegundaPublicacion();
+        $this->registrar([]);
+        $this->assertSame('republicar', $this->ofertas->decision($this->proceso->fresh()), 'sin ofertas se hace la 2.ª');
+
+        $this->publicar('NC-2026-002');
+        $this->registrar([]);
+        $this->assertSame('devolver', $this->ofertas->decision($this->proceso->fresh()), 'agotadas y sin ofertas: devolver');
+    }
+
+    public function test_sin_condicion_una_oferta_en_la_primera_sigue_obligando_a_republicar(): void
+    {
+        $this->registrar([$this->oferta('1790000000001', 'A', 1, 1)]);
+        $this->assertSame('republicar', $this->ofertas->decision($this->proceso->fresh()));
+    }
+
+    public function test_la_condicion_no_aplica_a_la_primera_publicacion_y_el_resumen_la_muestra(): void
+    {
+        $this->assertSame([false, true, false], app(\App\Services\ServicioLegalizacion::class)->condiciones([24, 48, 72], [true, 1, 'no']));
+        $this->condicionarSegundaPublicacion();
+        $solicitud = \App\Models\SolicitudPublicacion::where('proceso_id', $this->proceso->id)->firstOrFail();
+        $this->assertSame('1.ª: 24 h (1 día) · 2.ª: 48 h (2 días) (solo si no hay ofertas)', $solicitud->resumenPublicaciones());
+        $this->assertStringContainsString('segunda publicación', \App\Services\ServicioLegalizacion::textoCondicion(2));
+        $this->expectException(\Illuminate\Database\QueryException::class);
+        DB::table('solicitud_publicacion_detalle')->where('numero_publicacion', 1)->update(['solo_si_sin_ofertas' => true]);
+    }
+
+    private function condicionarSegundaPublicacion(): void
+    {
+        DB::table('solicitud_publicacion_detalle')->where('numero_publicacion', 2)
+            ->whereIn('solicitud_id', DB::table('solicitudes_publicacion')->where('proceso_id', $this->proceso->id)->pluck('id'))
+            ->update(['solo_si_sin_ofertas' => true]);
+    }
+
     public function test_la_decision_no_existe_hasta_registrar_las_ofertas_de_la_ultima_publicacion(): void
     {
         $this->assertNull($this->ofertas->decision($this->proceso->fresh()));

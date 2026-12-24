@@ -324,6 +324,12 @@ BEGIN
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'republicar',u_ca),'Aun no se registraron las ofertas');
     UPDATE publicaciones SET ofertas_registradas_en = now() WHERE id = v_pub1;
     PERFORM pg_temp.verifica(decision_ofertas_proceso(v_p)='republicar','1 oferta y 1 de 2 publicaciones: republicar');
+    -- 2.a publicacion "solo si no se reciben ofertas": con 1 oferta en la 1.a ya no se republica, pasa a comision
+    PERFORM pg_temp.falla(format('UPDATE solicitud_publicacion_detalle SET solo_si_sin_ofertas=true WHERE solicitud_id=%s AND numero_publicacion=1',v_sol),'condicion_ck');
+    UPDATE solicitud_publicacion_detalle SET solo_si_sin_ofertas=true WHERE solicitud_id=v_sol AND numero_publicacion=2;
+    PERFORM pg_temp.verifica(decision_ofertas_proceso(v_p)='remitir','1 oferta y la 2.a publicacion es solo si no hay ofertas: remitir');
+    UPDATE solicitud_publicacion_detalle SET solo_si_sin_ofertas=false WHERE solicitud_id=v_sol AND numero_publicacion=2;
+    PERFORM pg_temp.verifica(decision_ofertas_proceso(v_p)='republicar','sin la condicion vuelve a republicar');
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'solicitar_designacion_comision',u_cj),'La decision del flujo de ofertas');
     PERFORM aplicar_transicion_proceso(v_p,'republicar',u_ca);
     INSERT INTO publicaciones (proceso_id,secuencia,codigo_nc,fecha_publicacion,fecha_limite)
@@ -681,6 +687,49 @@ BEGIN
         AND NOT EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id WHERE r.codigo='UNIDAD_REQUIRENTE' AND p.codigo IN ('rondas.crear','rondas.registrar_memorando')),
         'el jefe de Compras administra rondas y registra su memorando; la unidad solo las ve');
 END $ronda$;
+
+-- Flujo parametrizado por tipo de proceso (transiciones_proceso.tipo_proceso_id)
+DO $tipo$
+DECLARE
+    u bigint; v_tpa bigint; v_tpb bigint; v_pa bigint; v_pb bigint; v_mac bigint; v_ini bigint; v_perm bigint;
+    v_rev bigint; v_cor bigint; f_prep bigint; v_ronda bigint;
+BEGIN
+    INSERT INTO users (name,email) VALUES ('Unidad Tipo','tipo@t.ec') RETURNING id INTO u;
+    INSERT INTO usuario_rol SELECT u, id FROM roles WHERE codigo='UNIDAD_REQUIRENTE';
+    SELECT id INTO f_prep FROM fases WHERE codigo='PREPARATORIA';
+    SELECT id INTO v_tpa FROM tipos_proceso ORDER BY id LIMIT 1;
+    INSERT INTO tipos_proceso (codigo,nombre,prefijo) VALUES ('TIPO_PRUEBA_B','Tipo de prueba B','PB') RETURNING id INTO v_tpb;
+    SELECT id INTO v_mac FROM estados_macro WHERE codigo='PREPARATORIA';
+    SELECT id INTO v_ini FROM estados_proceso WHERE codigo='INICIO';
+    SELECT id INTO v_rev FROM estados_proceso WHERE codigo='EN_REVISION';
+    SELECT id INTO v_cor FROM estados_proceso WHERE codigo='EN_CORRECCION';
+    SELECT permiso_id INTO v_perm FROM transiciones_proceso WHERE codigo='enviar_a_revision';
+    SELECT id INTO v_ronda FROM rondas_contratacion WHERE nombre='Ronda de pruebas';
+
+    PERFORM pg_temp.verifica((SELECT count(*) FROM transiciones_proceso WHERE tipo_proceso_id IS NOT NULL)=0,
+        'las transiciones existentes aplican a todos los tipos (tipo_proceso_id NULL)');
+
+    -- generica (todos los tipos), especifica del tipo B con el mismo codigo y otra solo del tipo B
+    INSERT INTO transiciones_proceso (estado_origen_id,estado_destino_id,codigo,nombre,permiso_id) VALUES (v_ini,v_rev,'zz_prueba','Prueba generica',v_perm);
+    INSERT INTO transiciones_proceso (estado_origen_id,estado_destino_id,codigo,nombre,permiso_id,tipo_proceso_id) VALUES (v_ini,v_cor,'zz_prueba','Prueba tipo B',v_perm,v_tpb);
+    INSERT INTO transiciones_proceso (estado_origen_id,estado_destino_id,codigo,nombre,permiso_id,tipo_proceso_id) VALUES (v_ini,v_cor,'zz_solo_b','Solo tipo B',v_perm,v_tpb);
+    PERFORM pg_temp.falla(format($f$INSERT INTO transiciones_proceso (estado_origen_id,estado_destino_id,codigo,nombre,permiso_id,tipo_proceso_id) VALUES (%s,%s,'zz_prueba','Duplicada',%s,%s)$f$,v_ini,v_cor,v_perm,v_tpb),'transiciones_proceso_uq');
+
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id) VALUES (v_tpa,'Tipo A',v_mac,v_ini,u,v_ronda) RETURNING id INTO v_pa;
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id) VALUES (v_tpb,'Tipo B',v_mac,v_ini,u,v_ronda) RETURNING id INTO v_pb;
+    PERFORM pg_temp.verifica((SELECT count(*) FROM historial_estados_proceso WHERE proceso_id IN (v_pa,v_pb))=2,
+        'el historial inicial se crea para procesos de cualquier tipo');
+    INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
+        SELECT p,u,(SELECT id FROM roles WHERE codigo='UNIDAD_REQUIRENTE'),f_prep,u FROM unnest(ARRAY[v_pa,v_pb]) p;
+
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_pa,'zz_solo_b',u),'no esta permitida');
+    PERFORM aplicar_transicion_proceso(v_pa,'zz_prueba',u);
+    PERFORM aplicar_transicion_proceso(v_pb,'zz_prueba',u);
+    PERFORM pg_temp.verifica((SELECT estado_proceso_id FROM procesos WHERE id=v_pa)=v_rev,
+        'el proceso del tipo A usa la transicion generica');
+    PERFORM pg_temp.verifica((SELECT estado_proceso_id FROM procesos WHERE id=v_pb)=v_cor,
+        'la transicion del tipo B prevalece sobre la generica con el mismo codigo');
+END $tipo$;
 
 -- Consulta de todas las vistas (falla si alguna esta mal definida)
 DO $$

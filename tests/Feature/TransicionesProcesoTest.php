@@ -56,6 +56,39 @@ class TransicionesProcesoTest extends TestCase
         $this->assertSame([], $this->servicio->transicionesDisponibles($p, $analista)->pluck('codigo')->all());
     }
 
+    public function test_el_flujo_se_parametriza_por_tipo_de_proceso(): void
+    {
+        $unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
+        $p = $this->procesoListoParaEnviar($unidad);
+        $this->assertSame(0, DB::table('transiciones_proceso')->whereNotNull('tipo_proceso_id')->count(), 'las transiciones existentes aplican a todos los tipos');
+
+        $tipoB = DB::table('tipos_proceso')->insertGetId(['codigo' => 'TIPO_PRUEBA_B', 'nombre' => 'Tipo de prueba B', 'prefijo' => 'PB']);
+        $permiso = DB::table('permisos')->where('codigo', 'procesos.enviar_a_revision')->value('id');
+        $inicio = DB::table('estados_proceso')->where('codigo', 'INICIO')->value('id');
+        $revision = DB::table('estados_proceso')->where('codigo', 'EN_REVISION')->value('id');
+        $correccion = DB::table('estados_proceso')->where('codigo', 'EN_CORRECCION')->value('id');
+        $base = ['estado_origen_id' => $inicio, 'permiso_id' => $permiso, 'activo' => true];
+        DB::table('transiciones_proceso')->insert([
+            $base + ['codigo' => 'zz_prueba', 'nombre' => 'Generica', 'estado_destino_id' => $revision],
+            $base + ['codigo' => 'zz_prueba', 'nombre' => 'Tipo B', 'estado_destino_id' => $correccion, 'tipo_proceso_id' => $tipoB],
+            $base + ['codigo' => 'zz_solo_b', 'nombre' => 'Solo B', 'estado_destino_id' => $correccion, 'tipo_proceso_id' => $tipoB],
+        ]);
+
+        // tipo del proceso: la generica; no ve la exclusiva del tipo B
+        $a = $this->servicio->transicionesDisponibles($p->fresh(), $unidad);
+        $this->assertSame(['enviar_a_revision', 'zz_prueba'], $a->pluck('codigo')->all());
+        $this->assertSame('EN_REVISION', $a->firstWhere('codigo', 'zz_prueba')->estadoDestino->codigo);
+
+        // tipo B: prevalece la suya con el mismo codigo, sin duplicados, y ve la exclusiva
+        DB::table('procesos')->where('id', $p->id)->update(['tipo_proceso_id' => $tipoB]);
+        $b = $this->servicio->transicionesDisponibles($p->fresh(), $unidad);
+        $this->assertSame(['enviar_a_revision', 'zz_prueba', 'zz_solo_b'], $b->pluck('codigo')->all());
+        $this->assertSame('EN_CORRECCION', $b->firstWhere('codigo', 'zz_prueba')->estadoDestino->codigo);
+
+        $this->servicio->aplicarTransicion($p->fresh(), $b->firstWhere('codigo', 'zz_prueba'), $unidad);
+        $this->assertSame('EN_CORRECCION', $p->fresh()->estadoProceso->codigo);
+    }
+
     public function test_la_unidad_requirente_envia_a_revision_desde_la_pantalla(): void
     {
         $unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();

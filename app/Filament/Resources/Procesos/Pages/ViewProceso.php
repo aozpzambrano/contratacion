@@ -625,6 +625,13 @@ class ViewProceso extends ViewRecord
                     ->suffix('horas')
                     ->visible(fn (Get $get) => (int) $get('numero_publicaciones') >= $n)
                     ->required(fn (Get $get) => (int) $get('numero_publicaciones') >= $n);
+            if ($n > 1) {
+                $campos[] = Checkbox::make("solo_sin_ofertas_{$n}")
+                    ->label("Publicación {$n}: solo si las publicaciones anteriores no reciben ofertas")
+                    ->helperText(ServicioLegalizacion::textoCondicion($n).' Si hay al menos una oferta, el proceso pasa a comisión sin esta publicación.')
+                    ->default(true)
+                    ->visible(fn (Get $get) => (int) $get('numero_publicaciones') >= $n);
+            }
             }
         }
 
@@ -666,12 +673,16 @@ class ViewProceso extends ViewRecord
                 for ($n = 1; $n <= (int) ($data['numero_publicaciones'] ?? 0); $n++) {
                     $horas[] = $data["horas_{$n}"] ?? null;
                 }
+                $soloSinOfertas = [];
+                for ($n = 1; $n <= (int) ($data['numero_publicaciones'] ?? 0); $n++) {
+                    $soloSinOfertas[] = $n > 1 && (bool) ($data["solo_sin_ofertas_{$n}"] ?? false);
+                }
                 // primera remision: sin memorando (lo registra el Jefe de Compras por ronda)
                 $memorando = $primeraRemision ? ['', ''] : $archivo('memorando');
                 $numeroMemorando = $primeraRemision ? '' : (string) $data['numero_memorando'];
 
                 $this->ejecutar(fn () => app(ServicioLegalizacion::class)->remitir(
-                    $proceso, $usuario, $legalizados, $memorando, $numeroMemorando, $horas, $extras, $distributivos, $personal
+                    $proceso, $usuario, $legalizados, $memorando, $numeroMemorando, $horas, $extras, $distributivos, $personal, $soloSinOfertas
                 ), $reapertura ? 'Proceso reabierto: nuevo ciclo remitido a Compras' : 'Documentos legalizados remitidos a Compras');
             });
     }

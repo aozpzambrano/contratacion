@@ -122,8 +122,9 @@ class ServicioRonda
      * @param  bool  $confirmaPendientes  el usuario confirma registrar el memorando aunque queden procesos de la ronda y el tipo sin incluir
      * @param  array{0: string, 1: string}  $memorando  [ruta temporal, nombre original] (PDF)
      * @param  array<int, int|string>  $horas  horas de cada publicacion, en orden
+     * @param  array<int, bool>  $soloSinOfertas  por publicacion (misma posicion que $horas): true = solo si las anteriores no recibieron ofertas (desde la 2.a)
      */
-    public function registrarSolicitud(Ronda $ronda, int $tipoProcesoId, User $usuario, array $procesoIds, array $memorando, string $numeroMemorando, array $horas, bool $confirmaPendientes = false): SolicitudPublicacionRonda
+    public function registrarSolicitud(Ronda $ronda, int $tipoProcesoId, User $usuario, array $procesoIds, array $memorando, string $numeroMemorando, array $horas, bool $confirmaPendientes = false, array $soloSinOfertas = []): SolicitudPublicacionRonda
     {
         $disco = Storage::disk(ServicioDocumento::DISCO);
         $temporal = (string) ($memorando[0] ?? '');
@@ -137,6 +138,7 @@ class ServicioRonda
             $tipo = TipoProceso::find($tipoProcesoId) ?? throw new DomainException('Seleccione el tipo de proceso.');
             $numeroMemorando = trim($numeroMemorando);
             $horas = $this->legalizacion->validarDatos($numeroMemorando, $horas);
+            $soloSinOfertas = $this->legalizacion->condiciones($horas, $soloSinOfertas);
 
             $procesoIds = array_values(array_unique(array_map('intval', $procesoIds)));
             if ($procesoIds === []) {
@@ -156,7 +158,7 @@ class ServicioRonda
 
             $this->validarMemorando($temporal, (string) ($memorando[1] ?? ''));
 
-            $solicitud = DB::transaction(function () use ($ronda, $tipo, $usuario, $procesoIds, $memorando, $numeroMemorando, $horas, $disco, $temporal, $elegibles, $confirmaPendientes, &$definitivo, &$copias) {
+            $solicitud = DB::transaction(function () use ($ronda, $tipo, $usuario, $procesoIds, $memorando, $numeroMemorando, $horas, $soloSinOfertas, $disco, $temporal, $elegibles, $confirmaPendientes, &$definitivo, &$copias) {
                 $definitivo = "rondas/{$ronda->id}/solicitudes/".Str::uuid().'.pdf';
                 $disco->move($temporal, $definitivo);
 
@@ -169,7 +171,7 @@ class ServicioRonda
                     'registrada_por' => $usuario->id,
                 ]);
                 foreach ($horas as $i => $h) {
-                    DB::table('solicitud_ronda_detalle')->insert(['solicitud_id' => $id, 'numero_publicacion' => $i + 1, 'horas' => $h]);
+                    DB::table('solicitud_ronda_detalle')->insert(['solicitud_id' => $id, 'numero_publicacion' => $i + 1, 'horas' => $h, 'solo_si_sin_ofertas' => $soloSinOfertas[$i]]);
                 }
                 foreach ($procesoIds as $procesoId) {
                     DB::table('solicitud_ronda_procesos')->insert(['solicitud_id' => $id, 'proceso_id' => $procesoId]);
@@ -196,7 +198,7 @@ class ServicioRonda
                         'remitida_por' => $usuario->id,
                     ]);
                     foreach ($horas as $i => $h) {
-                        DB::table('solicitud_publicacion_detalle')->insert(['solicitud_id' => $solicitudProceso, 'numero_publicacion' => $i + 1, 'horas' => $h]);
+                        DB::table('solicitud_publicacion_detalle')->insert(['solicitud_id' => $solicitudProceso, 'numero_publicacion' => $i + 1, 'horas' => $h, 'solo_si_sin_ofertas' => $soloSinOfertas[$i]]);
                     }
                 }
 
@@ -210,6 +212,7 @@ class ServicioRonda
                         'tipo_proceso_id' => $tipo->id,
                         'numero_memorando' => $numeroMemorando,
                         'horas' => $horas,
+                        'solo_si_sin_ofertas' => $soloSinOfertas,
                         'procesos' => $procesoIds,
                         'confirmo_pendientes' => $confirmaPendientes,
                     ]),

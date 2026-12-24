@@ -153,6 +153,13 @@ class ViewRonda extends ViewRecord
                 ->suffix('horas')
                 ->visible(fn (Get $get) => (int) $get('numero_publicaciones') >= $n)
                 ->required(fn (Get $get) => (int) $get('numero_publicaciones') >= $n);
+            if ($n > 1) {
+                $campos[] = Checkbox::make("solo_sin_ofertas_{$n}")
+                    ->label("Publicación {$n}: solo si las publicaciones anteriores no reciben ofertas")
+                    ->helperText(ServicioLegalizacion::textoCondicion($n).' Si hay al menos una oferta, el proceso pasa a comisión sin esta publicación.')
+                    ->default(true)
+                    ->visible(fn (Get $get) => (int) $get('numero_publicaciones') >= $n);
+            }
         }
 
         return Action::make('registrar_solicitud')
@@ -170,11 +177,15 @@ class ViewRonda extends ViewRecord
                 for ($n = 1; $n <= (int) ($data['numero_publicaciones'] ?? 0); $n++) {
                     $horas[] = $data["horas_{$n}"] ?? null;
                 }
+                $soloSinOfertas = [];
+                for ($n = 1; $n <= (int) ($data['numero_publicaciones'] ?? 0); $n++) {
+                    $soloSinOfertas[] = $n > 1 && (bool) ($data["solo_sin_ofertas_{$n}"] ?? false);
+                }
 
                 try {
                     $solicitud = app(ServicioRonda::class)->registrarSolicitud(
                         $ronda, (int) $data['tipo_proceso_id'], auth()->user(), (array) ($data['procesos'] ?? []),
-                        $archivo, (string) ($data['numero_memorando'] ?? ''), $horas, (bool) ($data['confirmo_pendientes'] ?? false)
+                        $archivo, (string) ($data['numero_memorando'] ?? ''), $horas, (bool) ($data['confirmo_pendientes'] ?? false), $soloSinOfertas
                     );
                 } catch (DomainException $e) {
                     Notification::make()->title('No se pudo registrar el memorando')->body($e->getMessage())->danger()->send();

@@ -216,11 +216,14 @@ CREATE TABLE transiciones_proceso (
     requiere_comentario      boolean NOT NULL DEFAULT false,
     validaciones             jsonb   NOT NULL DEFAULT '{}'::jsonb,
     activo                   boolean NOT NULL DEFAULT true,
+    -- NULL = la transicion aplica a todos los tipos de proceso. Si se indica un tipo, solo aplica a los procesos de ese tipo
+    -- y, para el mismo estado de origen y codigo, prevalece sobre la de tipo NULL.
+    tipo_proceso_id          bigint REFERENCES tipos_proceso(id),
     created_at               timestamptz NOT NULL DEFAULT now(),
     updated_at               timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX transiciones_proceso_uq
-    ON transiciones_proceso (COALESCE(estado_origen_id, 0), codigo);
+    ON transiciones_proceso (COALESCE(estado_origen_id, 0), codigo, COALESCE(tipo_proceso_id, 0));
 
 -- Requisitos documentales configurables por transicion
 CREATE TABLE transicion_proceso_requisitos (
@@ -696,7 +699,12 @@ CREATE TABLE solicitud_publicacion_detalle (
     solicitud_id       bigint NOT NULL REFERENCES solicitudes_publicacion(id),
     numero_publicacion smallint NOT NULL CHECK (numero_publicacion >= 1),
     horas              integer NOT NULL CHECK (horas BETWEEN 24 AND 8760 AND horas % 24 = 0),
-    UNIQUE (solicitud_id, numero_publicacion)
+    -- Desde la 2.a publicacion: solo se realiza si las publicaciones anteriores no recibieron ofertas (si hubo al menos una, el
+    -- proceso pasa a comision). Texto del memorando: "Una vez efectuada la primera publicacion de la necesidad y de no haber
+    -- recibido ofertas, se solicita realizar una segunda publicacion, a fin de continuar con el proceso correspondiente."
+    solo_si_sin_ofertas boolean NOT NULL DEFAULT false,
+    UNIQUE (solicitud_id, numero_publicacion),
+    CONSTRAINT solicitud_publicacion_detalle_condicion_ck CHECK (numero_publicacion > 1 OR NOT solo_si_sin_ofertas)
 );
 
 -- Solicitud de publicacion COMPARTIDA de una ronda: el Jefe de Compras registra una sola vez el memorando, su numero y las
@@ -719,7 +727,9 @@ CREATE TABLE solicitud_ronda_detalle (
     solicitud_id       bigint NOT NULL REFERENCES solicitudes_publicacion_ronda(id),
     numero_publicacion smallint NOT NULL CHECK (numero_publicacion >= 1),
     horas              integer NOT NULL CHECK (horas BETWEEN 24 AND 8760 AND horas % 24 = 0),
-    UNIQUE (solicitud_id, numero_publicacion)
+    solo_si_sin_ofertas boolean NOT NULL DEFAULT false,   -- ver solicitud_publicacion_detalle
+    UNIQUE (solicitud_id, numero_publicacion),
+    CONSTRAINT solicitud_ronda_detalle_condicion_ck CHECK (numero_publicacion > 1 OR NOT solo_si_sin_ofertas)
 );
 -- Procesos incluidos en la solicitud compartida (un proceso pertenece a una sola)
 CREATE TABLE solicitud_ronda_procesos (
@@ -1224,7 +1234,9 @@ CREATE FUNCTION fn_hist_crear_proceso() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE v_t bigint;
 BEGIN
     SELECT id INTO v_t FROM transiciones_proceso
-     WHERE estado_origen_id IS NULL AND estado_destino_id = NEW.estado_proceso_id AND activo LIMIT 1;
+     WHERE estado_origen_id IS NULL AND estado_destino_id = NEW.estado_proceso_id AND activo
+       AND (tipo_proceso_id IS NULL OR tipo_proceso_id = NEW.tipo_proceso_id)
+     ORDER BY (tipo_proceso_id IS NULL) LIMIT 1;
     IF v_t IS NULL THEN RAISE EXCEPTION 'El estado inicial del proceso no es valido'; END IF;
     INSERT INTO historial_estados_proceso
         (proceso_id, transicion_id, estado_origen_id, estado_destino_id, estado_macro_id, user_id)
@@ -1424,13 +1436,15 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- Decision del flujo tras registrar las ofertas de la ULTIMA publicacion del ciclo (NULL si aun no se registran):
---   'remitir'    hay >= minimo_proformas ofertas en total, o ya se hicieron todas las publicaciones solicitadas y hay alguna oferta
---   'republicar' menos del minimo y la unidad pidio mas publicaciones de las que se han hecho
+--   'remitir'    hay >= minimo_proformas ofertas en total; o ya se hicieron todas las publicaciones solicitadas y hay alguna oferta;
+--                o la siguiente publicacion solicitada es "solo si no hay ofertas" y ya hay al menos una
+--   'republicar' menos del minimo y la unidad pidio mas publicaciones de las que se han hecho (y la siguiente no es condicionada
+--                a "sin ofertas", o aun no hay ninguna oferta)
 --   'devolver'   se hicieron todas las publicaciones solicitadas y no hubo ninguna oferta
 CREATE FUNCTION decision_ofertas_proceso(p_id bigint) RETURNS text
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
-    v_p procesos%ROWTYPE; v_pubs int; v_sol int; v_ofs int; v_min int; v_reg boolean;
+    v_p procesos%ROWTYPE; v_pubs int; v_sol int; v_ofs int; v_min int; v_reg boolean; v_cond boolean;
 BEGIN
     SELECT * INTO v_p FROM procesos WHERE id = p_id;
     SELECT (ofertas_registradas_en IS NOT NULL) INTO v_reg FROM publicaciones
@@ -1447,7 +1461,14 @@ BEGIN
     v_min := COALESCE(parametro_entero('minimo_proformas'), 3);
 
     IF v_ofs >= v_min THEN RETURN 'remitir'; END IF;
-    IF v_pubs < v_sol THEN RETURN 'republicar'; END IF;
+    IF v_pubs < v_sol THEN
+        -- la publicacion que sigue puede haberse pedido "solo si no se reciben ofertas"
+        SELECT d.solo_si_sin_ofertas INTO v_cond
+          FROM solicitudes_publicacion s JOIN solicitud_publicacion_detalle d ON d.solicitud_id = s.id
+         WHERE s.proceso_id = p_id AND s.ciclo = v_p.ciclo AND s.estado = 'remitida' AND d.numero_publicacion = v_pubs + 1;
+        IF COALESCE(v_cond, false) AND v_ofs > 0 THEN RETURN 'remitir'; END IF;
+        RETURN 'republicar';
+    END IF;
     IF v_ofs > 0 THEN RETURN 'remitir'; END IF;
     RETURN 'devolver';
 END $$;
@@ -1633,7 +1654,9 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'El proceso % no existe', p_proceso_id; END IF;
 
     SELECT * INTO v_t FROM transiciones_proceso
-     WHERE estado_origen_id = v_p.estado_proceso_id AND codigo = p_codigo AND activo;
+     WHERE estado_origen_id = v_p.estado_proceso_id AND codigo = p_codigo AND activo
+       AND (tipo_proceso_id IS NULL OR tipo_proceso_id = v_p.tipo_proceso_id)
+     ORDER BY (tipo_proceso_id IS NULL) LIMIT 1;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'La transicion "%" no esta permitida desde el estado actual', p_codigo;
     END IF;
@@ -1756,7 +1779,7 @@ BEGIN
         INSERT INTO historial_estados_proceso
             (proceso_id, transicion_id, estado_origen_id, estado_destino_id, estado_macro_id, user_id, comentario)
         SELECT p.id,
-               (SELECT id FROM transiciones_proceso WHERE codigo = 'eliminar_documento' AND estado_origen_id IS NULL),
+               (SELECT id FROM transiciones_proceso WHERE codigo = 'eliminar_documento' AND estado_origen_id IS NULL AND tipo_proceso_id IS NULL),
                p.estado_proceso_id, p.estado_proceso_id, p.estado_macro_id, p_user_id,
                format('Documento eliminado: %s (%s). Motivo: %s', v_d.titulo,
                       (SELECT nombre FROM tipos_documento WHERE id = v_d.tipo_documento_id), COALESCE(NULLIF(btrim(p_comentario), ''), '-'))

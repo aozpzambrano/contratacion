@@ -40,7 +40,7 @@ class SolicitudPublicacion extends Model
     public function resumenPublicaciones(): string
     {
         return $this->detalle->map(
-            fn ($d) => "{$d->numero_publicacion}.ª: ".self::textoHoras((int) $d->horas)
+            fn ($d) => "{$d->numero_publicacion}.ª: ".self::textoHoras((int) $d->horas).($d->solo_si_sin_ofertas ? ' (solo si no hay ofertas)' : '')
         )->implode(' · ');
     }
 
