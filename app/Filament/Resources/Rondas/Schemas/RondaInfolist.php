@@ -25,7 +25,7 @@ class RondaInfolist
                         ->color(fn (string $state) => $state === 'Activa' ? 'success' : 'gray'),
                     TextEntry::make('descripcion')->label('Convenio u observaciones')->placeholder('-')->columnSpanFull(),
                 ]),
-            Section::make('Avance por Tipo de Abastecimiento')
+            Section::make('Avance por tipo de procedimiento')
                 ->columnSpanFull()
                 ->schema([
                     TextEntry::make('avance')

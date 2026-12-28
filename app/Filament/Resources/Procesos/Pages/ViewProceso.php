@@ -53,6 +53,15 @@ class ViewProceso extends ViewRecord
 {
     protected static string $resource = ProcesoResource::class;
 
+    /** Tipo de procedimiento (Abastecimiento Centralizado, Ínfima Cuantía...) y ronda, bajo el título del proceso. */
+    public function getSubheading(): ?string
+    {
+        $proceso = $this->getRecord();
+        $partes = array_filter([$proceso->tipoProceso?->nombre, $proceso->ronda ? 'Ronda: '.$proceso->ronda->nombre : null]);
+
+        return $partes === [] ? null : implode(' · ', $partes);
+    }
+
     /**
      * Tras la primera descarga del acta la pagina se vuelve a pedir sola: los botones del encabezado se calculan al
      * cargar el componente, asi que sin esta nueva peticion "Solicitar designacion de comision" no aparecia hasta recargar.
@@ -268,6 +277,11 @@ class ViewProceso extends ViewRecord
                             ->warning()->send();
                     }
                 });
+        }
+
+        // El Administrador de datos y el Administrador del sistema asignan la unidad requirente (p. ej. en procesos de la carga inicial)
+        if (app(\App\Services\ServicioAsignacionUnidad::class)->puedeAsignar($usuario)) {
+            $acciones[] = \App\Filament\Resources\Procesos\Tables\ProcesosTable::accionAsignarUnidad(false);
         }
 
         if (app(ServicioOferta::class)->puedeRegistrar($proceso, $usuario)) {
@@ -550,13 +564,18 @@ class ViewProceso extends ViewRecord
         }
         // Orden: legalizados (Informe, Especificaciones), Distributivo, Fichas, Certificado, Validacion, Autorizacion y Memorando
         $adicionales = app(ServicioLegalizacion::class)->tiposAdicionalesPendientes($proceso);
-        $distributivoPendiente = $adicionales->contains('codigo', ServicioLegalizacion::TIPO_DISTRIBUTIVO);
+        $distributivoPendiente = $adicionales->contains('codigo', ServicioLegalizacion::TIPO_DISTRIBUTIVO)
+            || $adicionales->contains('codigo', ServicioLegalizacion::TIPO_DISTRIBUTIVO_LEGALIZADO);
 
         // Distributivo: uno o varios archivos Excel (.xlsx), uno por item (obligatorio mientras el proceso no tenga uno)
-        $mimesDistributivo = \App\Models\TipoDocumento::where('codigo', ServicioLegalizacion::TIPO_DISTRIBUTIVO)->first()?->mimesPermitidos()
-            ?: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
+        // un solo campo: el Excel genera la distribucion y el PDF es el Distributivo legalizado (se separan por la extension)
+        $mimesDistributivo = array_values(array_unique(array_merge(
+            \App\Models\TipoDocumento::where('codigo', ServicioLegalizacion::TIPO_DISTRIBUTIVO)->first()?->mimesPermitidos()
+                ?: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+            ['application/pdf'],
+        )));
         $campos[] = FileUpload::make('distributivo')
-            ->label('Distributivo (Excel .xlsx; un archivo por ítem, puede adjuntar varios)')
+            ->label('Distributivo: Excel (.xlsx, genera la distribución; uno por ítem) y PDF legalizado. Adjunte todos los archivos')
             ->visible(! $reapertura || $distributivoPendiente)
             ->disk(ServicioDocumento::DISCO)
             ->directory('temporal')
@@ -583,13 +602,13 @@ class ViewProceso extends ViewRecord
             ->required();
 
         // Fichas tecnicas, certificados, etc. (varios archivos por tipo); solo los que aun no se han cargado
-        foreach ($adicionales->where('codigo', '!=', ServicioLegalizacion::TIPO_DISTRIBUTIVO) as $tipo) {
+        foreach ($adicionales->whereNotIn('codigo', [ServicioLegalizacion::TIPO_DISTRIBUTIVO, ServicioLegalizacion::TIPO_DISTRIBUTIVO_LEGALIZADO]) as $tipo) {
             $campos[] = FileUpload::make("adicional_{$tipo->id}")
-                ->label($tipo->nombre.' (PDF, puede adjuntar varios)')
+                ->label($tipo->nombre.' ('.$tipo->formatosLegibles().', puede adjuntar varios)')
                 ->disk(ServicioDocumento::DISCO)
                 ->directory('temporal')
                 ->visibility('private')
-                ->acceptedFileTypes(['application/pdf'])
+                ->acceptedFileTypes($tipo->mimesPermitidos())
                 ->multiple()
                 ->storeFileNamesIn("nombre_adicional_{$tipo->id}")
                 ->required();

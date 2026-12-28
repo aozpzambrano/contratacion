@@ -97,7 +97,7 @@ class ProcesoInfolist
                         TextEntry::make('codigo')->label('Código')->placeholder('Sin asignar'),
                         TextEntry::make('estadoMacro.nombre')->label('Fase')->badge(),
                         TextEntry::make('estadoProceso.nombre')->label('Estado')->badge(),
-                        TextEntry::make('tipoProceso.nombre')->label('Tipo'),
+                        TextEntry::make('tipoProceso.nombre')->label('Tipo de procedimiento')->badge()->color('info'),
                         TextEntry::make('ronda.nombre')->label('Ronda')->placeholder('-'),
                         TextEntry::make('ciclo')->label('Ciclo'),
                         TextEntry::make('ordenCompra.numero')->label('N.º de la orden de compra')

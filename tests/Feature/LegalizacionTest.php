@@ -237,7 +237,7 @@ class LegalizacionTest extends TestCase
 
     public function test_faltan_los_documentos_adicionales_y_la_base_dice_cuales(): void
     {
-        $this->assertSame(5, $this->legalizacion->tiposAdicionalesPendientes($this->proceso)->count());
+        $this->assertSame(6, $this->legalizacion->tiposAdicionalesPendientes($this->proceso)->count());
         $legalizados = [
             $this->informe->id => $this->pdfTemporal('i.pdf'),
             $this->especificaciones->id => $this->pdfTemporal('e.pdf'),

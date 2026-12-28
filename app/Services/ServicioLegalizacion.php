@@ -33,6 +33,9 @@ class ServicioLegalizacion
 
     public const TIPO_DISTRIBUTIVO = 'DISTRIBUTIVO';
 
+    /** PDF legalizado del Distributivo: llega por el mismo campo que el Excel y se separa por la extension. */
+    public const TIPO_DISTRIBUTIVO_LEGALIZADO = 'DISTRIBUTIVO_LEGALIZADO';
+
     public const TIPO_PERSONAL_DESIGNACION = 'PERSONAL_DESIGNACION';
 
     public const TIPO_MEMORANDO = 'MEMORANDO_SOLICITUD_PUBLICACION';
@@ -101,6 +104,17 @@ class ServicioLegalizacion
             $distributivos = array_merge($distributivos, $adicionales[$tipoDistributivoId]);
             unset($adicionales[$tipoDistributivoId]);
         }
+        // El campo «Distributivo» recibe Excel y PDF: el Excel genera la distribucion; el PDF es el Distributivo legalizado
+        $tipoLegalizadoId = TipoDocumento::where('codigo', self::TIPO_DISTRIBUTIVO_LEGALIZADO)->value('id');
+        $excel = [];
+        foreach ($distributivos as $archivo) {
+            if (strtolower(pathinfo(($archivo[1] ?? '') ?: $archivo[0], PATHINFO_EXTENSION)) === 'pdf' && $tipoLegalizadoId) {
+                $adicionales[$tipoLegalizadoId][] = $archivo;
+            } else {
+                $excel[] = $archivo;
+            }
+        }
+        $distributivos = $excel;
         $temporales = array_merge(
             [$personal[0] ?? ''],
             array_column($legalizados, 0),

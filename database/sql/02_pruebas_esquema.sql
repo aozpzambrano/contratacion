@@ -220,7 +220,7 @@ BEGIN
     -- documentos que acompanan al memorando: sin ellos no se remite
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_legalizados',u_ur),'Fichas tecnicas');
     PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_legalizados',u_ur),'Distributivo');
-    FOREACH v_cod IN ARRAY ARRAY['DISTRIBUTIVO','FICHAS_TECNICAS','CERTIFICADO_NO_CATALOGADO','VALIDACION_FIRMAS_ELECTRONICAS','AUTORIZACION_REQUERIMIENTO'] LOOP
+    FOREACH v_cod IN ARRAY ARRAY['DISTRIBUTIVO','DISTRIBUTIVO_LEGALIZADO','FICHAS_TECNICAS','CERTIFICADO_NO_CATALOGADO','VALIDACION_FIRMAS_ELECTRONICAS','AUTORIZACION_REQUERIMIENTO'] LOOP
         v_tmp := pg_temp.cargar_documento(v_p,v_cod,u_ur);
         PERFORM aplicar_transicion_documento(v_tmp,'registrar_sin_revision',u_ur);
     END LOOP;
@@ -821,6 +821,35 @@ BEGIN
      WHERE t.tipo_proceso_id=v_ic AND t.codigo='solicitar_designacion_comision';
     PERFORM pg_temp.verifica(v_n=2,'remitir a estudio de mercado exige Necesidad finalizada y Acta de proformas (sin memorandos de comision)');
 END $ic$;
+
+-- Distributivo (Excel + PDF legalizado) y Validacion de firmas (PDF o Word)
+DO $dist$
+BEGIN
+    PERFORM pg_temp.verifica((SELECT extensiones_permitidas FROM tipos_documento WHERE codigo='DISTRIBUTIVO')='xlsx',
+        'el Distributivo (genera la distribucion) es un Excel');
+    PERFORM pg_temp.verifica((SELECT extensiones_permitidas FROM tipos_documento WHERE codigo='DISTRIBUTIVO_LEGALIZADO')='pdf'
+        AND (SELECT permite_multiples FROM tipos_documento WHERE codigo='DISTRIBUTIVO_LEGALIZADO'),
+        'el Distributivo legalizado es PDF y admite varios archivos');
+    PERFORM pg_temp.verifica((SELECT extensiones_permitidas FROM tipos_documento WHERE codigo='VALIDACION_FIRMAS_ELECTRONICAS')='pdf,doc,docx'
+        AND (SELECT permite_multiples FROM tipos_documento WHERE codigo='VALIDACION_FIRMAS_ELECTRONICAS'),
+        'la Validacion de firmas admite PDF o Word y varios archivos');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM transicion_proceso_requisitos r JOIN transiciones_proceso t ON t.id=r.transicion_id
+        JOIN tipos_documento td ON td.id=r.tipo_documento_id WHERE td.codigo='DISTRIBUTIVO_LEGALIZADO'
+        AND t.codigo IN ('remitir_legalizados','remitir_correccion','remitir_republicacion'))=3,
+        'remitir legalizados, corregir y re-publicar exigen el Distributivo legalizado');
+END $dist$;
+
+-- Entrega 31b: asignar la unidad requirente a procesos existentes
+DO $uni$
+BEGIN
+    PERFORM pg_temp.verifica((SELECT count(*) FROM permisos WHERE codigo='procesos.asignar_unidad_requirente' AND NOT requiere_asignacion)=1,
+        'existe el permiso procesos.asignar_unidad_requirente');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE p.codigo='procesos.asignar_unidad_requirente' AND r.codigo IN ('CARGA_DATOS','ADMIN'))=2
+        AND NOT EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE p.codigo='procesos.asignar_unidad_requirente' AND r.codigo NOT IN ('CARGA_DATOS','ADMIN')),
+        'solo el Administrador de datos y el del sistema pueden asignar la unidad requirente');
+END $uni$;
 
 -- Consulta de todas las vistas (falla si alguna esta mal definida)
 DO $$

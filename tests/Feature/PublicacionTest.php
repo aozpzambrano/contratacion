@@ -329,9 +329,9 @@ class PublicacionTest extends TestCase
         $this->assertEqualsCanonicalizing(['xlsx', 'xlsx', 'xlsx'], $docs->map(fn ($d) => $d->versionActual->archivo->extension)->all());
     }
 
-    public function test_el_distributivo_rechaza_pdf_word_y_otros_formatos(): void
+    public function test_el_distributivo_rechaza_word_y_otros_formatos(): void
     {
-        foreach (['distributivo.pdf', 'distributivo.docx', 'distributivo.xls', 'distributivo.csv'] as $nombre) {
+        foreach (['distributivo.docx', 'distributivo.xls', 'distributivo.csv'] as $nombre) {
             $antes = Documento::where('proceso_id', $this->proceso->id)->count();
             try {
                 $this->remitirLegalizados($this->proceso, $this->unidad, [24], 'AIL-GER-2026-001-M', [$this->pdfTemporal($nombre, 'x')]);
@@ -427,7 +427,8 @@ class PublicacionTest extends TestCase
         $enCarpeta = fn (string $carpeta) => count(preg_grep('#^'.preg_quote('Fase Preparatoria/'.$carpeta, '#').'/[^/]+$#u', $nombres));
         $this->assertSame(1, $enCarpeta('01. Informe de Necesidad'));
         $this->assertSame(1, $enCarpeta('02. Especificaciones Técnicas'));
-        $this->assertSame(2, $enCarpeta('03. Distributivo'));
+        // el Excel del Distributivo y su PDF legalizado
+        $this->assertSame(3, $enCarpeta('03. Distributivo'));
         $this->assertGreaterThanOrEqual(1, $enCarpeta('04. Fichas'));
         $this->assertGreaterThanOrEqual(1, $enCarpeta('05. Certificado de no catalogado'));
         $this->assertGreaterThanOrEqual(1, $enCarpeta('06. Validación de Firmas'));
@@ -454,7 +455,7 @@ class PublicacionTest extends TestCase
     {
         $tipos = app(\App\Services\ServicioLegalizacion::class)->tiposAdicionalesPendientes($this->proceso);
         $this->assertSame(
-            ['DISTRIBUTIVO', 'FICHAS_TECNICAS', 'CERTIFICADO_NO_CATALOGADO', 'VALIDACION_FIRMAS_ELECTRONICAS', 'AUTORIZACION_REQUERIMIENTO'],
+            ['DISTRIBUTIVO', 'DISTRIBUTIVO_LEGALIZADO', 'FICHAS_TECNICAS', 'CERTIFICADO_NO_CATALOGADO', 'VALIDACION_FIRMAS_ELECTRONICAS', 'AUTORIZACION_REQUERIMIENTO'],
             $tipos->pluck('codigo')->all(),
             'el modal pide primero el Distributivo y luego las fichas y certificados'
         );
@@ -483,6 +484,47 @@ class PublicacionTest extends TestCase
         $this->assertSame('LEGALIZADO', $this->proceso->fresh()->estadoProceso->codigo);
     }
 
+    public function test_el_campo_distributivo_recibe_el_excel_y_el_pdf_legalizado_y_exige_ambos(): void
+    {
+        $servicio = app(\App\Services\ServicioLegalizacion::class);
+        $tipos = $servicio->tiposAdicionalesPendientes($this->proceso);
+        // los archivos temporales se consumen en cada intento: se generan de nuevo cada vez
+        $intentar = function (array $distributivos) use ($servicio, $tipos) {
+            $legalizados = [];
+            foreach (app(ServicioDocumento::class)->documentosPorLegalizar($this->proceso) as $d) {
+                $legalizados[$d->id] = $this->pdfTemporal('l'.$d->id.'.pdf');
+            }
+            $otros = $tipos->whereNotIn('codigo', ['DISTRIBUTIVO', 'DISTRIBUTIVO_LEGALIZADO'])
+                ->mapWithKeys(fn ($t) => [$t->id => [$this->pdfTemporal($t->codigo.'.pdf')]])->all();
+
+            $servicio->remitir($this->proceso->fresh(), $this->unidad, $legalizados, $this->pdfTemporal('m.pdf'), 'AIL-9', [24], $otros, $distributivos, $this->pdfTemporal('personal.pdf'));
+        };
+
+        // solo el Excel: falta el PDF legalizado
+        try {
+            $intentar([$this->distributivoTemporal($this->proceso)]);
+            $this->fail('Debio exigir el PDF legalizado del Distributivo');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Distributivo legalizado', $e->getMessage());
+        }
+        // solo el PDF: falta el Excel que genera la distribucion
+        try {
+            $intentar([$this->pdfTemporal('dist.pdf')]);
+            $this->fail('Debio exigir el Excel del Distributivo');
+        } catch (DomainException $e) {
+            $this->assertStringContainsString('Distributivo', $e->getMessage());
+            $this->assertStringNotContainsString('Distributivo legalizado', $e->getMessage());
+        }
+        $this->assertSame('PARA_LEGALIZAR', $this->proceso->fresh()->estadoProceso->codigo);
+
+        // ambos por el mismo campo: el Excel genera la distribucion y el PDF queda como Distributivo legalizado
+        $intentar([$this->distributivoTemporal($this->proceso), $this->pdfTemporal('dist_legalizado.pdf')]);
+        $this->assertSame('LEGALIZADO', $this->proceso->fresh()->estadoProceso->codigo);
+        foreach (['DISTRIBUTIVO', 'DISTRIBUTIVO_LEGALIZADO'] as $codigo) {
+            $this->assertSame(1, Documento::where('proceso_id', $this->proceso->id)->whereHas('tipoDocumento', fn ($q) => $q->where('codigo', $codigo))->count(), $codigo);
+        }
+    }
+
     public function test_los_documentos_se_muestran_en_el_orden_del_expediente(): void
     {
         $this->remitirLegalizados($this->proceso, $this->unidad, [24, 48], 'AIL-GER-2026-001-M', [$this->distributivoTemporal($this->proceso, null, 'dist.xlsx')]);
@@ -494,7 +536,7 @@ class PublicacionTest extends TestCase
             ->orderByRaw(ServicioExpedientePublicacion::sqlPosicionTipo())->orderBy('id')
             ->with('tipoDocumento')->get()->pluck('tipoDocumento.codigo')->unique()->values()->all();
         $this->assertSame([
-            'INFORME_NECESIDAD', 'ESPECIFICACIONES_TECNICAS', 'DISTRIBUTIVO', 'FICHAS_TECNICAS', 'CERTIFICADO_NO_CATALOGADO',
+            'INFORME_NECESIDAD', 'ESPECIFICACIONES_TECNICAS', 'DISTRIBUTIVO', 'DISTRIBUTIVO_LEGALIZADO', 'FICHAS_TECNICAS', 'CERTIFICADO_NO_CATALOGADO',
             'VALIDACION_FIRMAS_ELECTRONICAS', 'AUTORIZACION_REQUERIMIENTO', 'MEMORANDO_SOLICITUD_PUBLICACION', 'PERSONAL_DESIGNACION',
         ], $orden);
 
@@ -503,6 +545,7 @@ class PublicacionTest extends TestCase
             ->orderByRaw(ServicioExpedientePublicacion::sqlPosicionTipo())->orderBy('id')->get();
         $this->actingAs($this->analista);
         Livewire::test(DocumentosRelationManager::class, ['ownerRecord' => $this->proceso, 'pageClass' => ViewProceso::class])
+            ->set('tableRecordsPerPage', 25)
             ->assertCanSeeTableRecords($esperados, inOrder: true);
 
         // la lista para descargar el expediente sigue el mismo orden (los documentos fijos van al final)
@@ -541,7 +584,8 @@ class PublicacionTest extends TestCase
         @unlink($ruta);
 
         $this->assertCount(2, preg_grep('#^Fase Preparatoria/04\. Fichas/[^/]+$#u', $nombres), 'las dos fichas en su carpeta');
-        $this->assertCount(3, preg_grep('#^Fase Preparatoria/03\. Distributivo/[^/]+$#u', $nombres), 'los tres distributivos en su carpeta');
+        // 3 Excel + el PDF legalizado del Distributivo
+        $this->assertCount(4, preg_grep('#^Fase Preparatoria/03\. Distributivo/[^/]+$#u', $nombres), 'los distributivos (Excel y PDF) en su carpeta');
         $this->assertCount(count($nombres), array_unique($nombres));
         // nada de esos tipos queda suelto en la raiz
         $this->assertEmpty(preg_grep('#^(fichas|distributivo)[^/]*$#i', $nombres));

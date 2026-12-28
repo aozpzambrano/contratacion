@@ -2735,4 +2735,41 @@ SELECT t.id, td.id, (SELECT id FROM estados_documento WHERE codigo = 'LEGALIZADO
      OR (t.codigo = 'remitir_informe_seleccion' AND td.codigo IN ('MEMORANDO_REMISION_INFORME','ESTUDIO_MERCADO_SELECCION','VALIDACION_FIRMAS_INFORME')))
    AND NOT EXISTS (SELECT 1 FROM transicion_proceso_requisitos x WHERE x.transicion_id = t.id AND x.tipo_documento_id = td.id);
 
+-- =====================================================================
+-- Entrega 31a: Distributivo (Excel + PDF legalizado) y Validacion de firmas en PDF o Word (ver actualizaciones/2026_12_28_31a_distributivo_pdf_y_firmas.sql)
+-- =====================================================================
+
+INSERT INTO tipos_documento (codigo, nombre, fase_id, etapa_id, rol_generador_id, rol_revisor_id, requiere_revision, requiere_aprobacion,
+                             requiere_legalizacion, extensiones_permitidas, permite_multiples, editable_tras_devolucion)
+SELECT 'DISTRIBUTIVO_LEGALIZADO', 'Distributivo legalizado', fase_id, etapa_id, rol_generador_id, rol_revisor_id, requiere_revision, requiere_aprobacion,
+       requiere_legalizacion, 'pdf', true, true
+  FROM tipos_documento
+ WHERE codigo = 'DISTRIBUTIVO'
+   AND NOT EXISTS (SELECT 1 FROM tipos_documento WHERE codigo = 'DISTRIBUTIVO_LEGALIZADO');
+
+UPDATE tipos_documento SET extensiones_permitidas = 'pdf,doc,docx', permite_multiples = true
+ WHERE codigo = 'VALIDACION_FIRMAS_ELECTRONICAS';
+
+INSERT INTO transicion_proceso_requisitos (transicion_id, tipo_documento_id, estado_documento_minimo_id)
+SELECT t.id, td.id, (SELECT id FROM estados_documento WHERE codigo = 'APROBADO')
+  FROM transiciones_proceso t
+  CROSS JOIN tipos_documento td
+ WHERE t.codigo IN ('remitir_legalizados', 'remitir_correccion', 'remitir_republicacion')
+   AND td.codigo = 'DISTRIBUTIVO_LEGALIZADO'
+   AND NOT EXISTS (SELECT 1 FROM transicion_proceso_requisitos x WHERE x.transicion_id = t.id AND x.tipo_documento_id = td.id);
+
+-- ---------------------------------------------------------------------
+-- 31b: asignar la unidad requirente a procesos existentes
+-- ---------------------------------------------------------------------
+
+INSERT INTO permisos (codigo, nombre, modulo, requiere_asignacion)
+SELECT 'procesos.asignar_unidad_requirente', 'Asignar la unidad requirente a procesos existentes', 'procesos', false
+ WHERE NOT EXISTS (SELECT 1 FROM permisos WHERE codigo = 'procesos.asignar_unidad_requirente');
+
+INSERT INTO rol_permiso (rol_id, permiso_id)
+SELECT r.id, p.id FROM roles r JOIN permisos p ON p.codigo = 'procesos.asignar_unidad_requirente'
+ WHERE r.codigo IN ('CARGA_DATOS', 'ADMIN')
+   AND NOT EXISTS (SELECT 1 FROM rol_permiso x WHERE x.rol_id = r.id AND x.permiso_id = p.id);
+
+
 COMMIT;

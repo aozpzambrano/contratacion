@@ -986,3 +986,25 @@ Implementado en la sección 52 (rondas y memorando de solicitud de publicación 
 - **Ganadora:** `aplicar_transicion_oferta` acepta, en «En estudio de mercado», el permiso del analista para `seleccionar_ganadora` y `no_seleccionada`; el analista no recibe `ofertas.seleccionar` en general.
 - **Actualizar una base existente:** `database/sql/actualizaciones/2026_12_28_29b_infima_cuantia.sql` (idempotente).
 - **Pruebas:** `02_pruebas_esquema.sql` (bloque «Infima cuantia»), `tests/Feature/InfimaCuantiaTest.php`.
+
+## Entrega 31a: Distributivo en dos documentos y Validación de firmas en PDF o Word (todos los tipos de proceso)
+- **Distributivo:** al remitir los documentos legalizados la unidad carga dos cosas: el **Excel** (`DISTRIBUTIVO`, uno por ítem; genera la distribución por establecimiento) y el **PDF legalizado** (`DISTRIBUTIVO_LEGALIZADO`, nuevo tipo; admite varios archivos). El PDF es requisito de `remitir_legalizados`, `remitir_correccion` y `remitir_republicacion` y se guarda en la carpeta «03. Distributivo» del expediente. El Administrador de datos lo carga como cualquier documento (el Excel sigue cargándose desde la pestaña «Distribución»).
+- **Validación de firmas:** `VALIDACION_FIRMAS_ELECTRONICAS` admite PDF, Word (.doc/.docx) y varios archivos. Los campos de documentos adicionales del formulario toman sus formatos del tipo de documento.
+- **Actualizar una base existente:** `database/sql/actualizaciones/2026_12_28_31a_distributivo_pdf_y_firmas.sql` (idempotente). Los procesos que ya pasaron «Legalizado» no se ven afectados; los que estén en revisión o devueltos deberán cargar el PDF al remitir.
+- **Pruebas:** `02_pruebas_esquema.sql` (bloque «Distributivo»), `LegalizacionTest` y `PublicacionTest`.
+
+## Entrega 31b: asignar la unidad requirente a procesos existentes
+- **Problema:** los procesos de la carga histórica los creó el Administrador de datos y no tienen unidad requirente asignada, así que ningún usuario de la unidad los ve (la unidad ve un proceso si lo creó o si tiene una asignación activa).
+- **Permiso nuevo:** `procesos.asignar_unidad_requirente` (sin asignación) para `CARGA_DATOS` y `ADMIN`.
+- **Acción «Asignar unidad requirente»:** masiva en la lista de procesos (selección múltiple) e individual en la vista del proceso. Se elige un usuario activo con rol `UNIDAD_REQUIRENTE`; un usuario puede tener varios procesos y un proceso puede tener más de una persona de la unidad. La opción «Reemplazar a la unidad ya asignada» cierra las asignaciones anteriores (quedan en el historial). Es todo o nada, no duplica y queda en la auditoría (`proceso.unidad_asignada`).
+- **Servicio:** `ServicioAsignacionUnidad`. La asignación se crea con rol `UNIDAD_REQUIRENTE` y fase Preparatoria, igual que cuando la unidad crea el proceso.
+- **Actualizar una base existente:** `database/sql/actualizaciones/2026_12_28_31b_asignar_unidad_requirente.sql` (idempotente).
+- **Pendiente a futuro:** una carga por Excel con la unidad o el responsable de cada proceso (hoy no hay ese dato).
+- **Pruebas:** `02_pruebas_esquema.sql` (bloque «31b») y `tests/Feature/AsignacionUnidadTest.php`.
+
+## Entrega 31c: el tipo de procedimiento a la vista
+- **Lista de procesos:** columna «Tipo de procedimiento» y filtro por tipo (Abastecimiento Centralizado, Ínfima Cuantía y los que se agreguen).
+- **Lista de rondas:** columna «Procesos por tipo» (por ejemplo «Abastecimiento Centralizado: 69» y «Ínfima Cuantía: 1»), solo con los procesos que ve el usuario.
+- **Vista del proceso:** el tipo aparece como etiqueta en la sección Proceso y, junto con la ronda, bajo el título de la página.
+- **Ronda:** la sección del avance se llama «Avance por tipo de procedimiento».
+- **Pruebas:** `tests/Feature/TipoProcedimientoVistasTest.php`.

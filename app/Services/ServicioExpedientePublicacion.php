@@ -51,6 +51,7 @@ class ServicioExpedientePublicacion
         'INFORME_NECESIDAD' => [self::FASE_PREPARATORIA, '01. Informe de Necesidad'],
         'ESPECIFICACIONES_TECNICAS' => [self::FASE_PREPARATORIA, '02. Especificaciones Técnicas'],
         'DISTRIBUTIVO' => [self::FASE_PREPARATORIA, '03. Distributivo'],
+        'DISTRIBUTIVO_LEGALIZADO' => [self::FASE_PREPARATORIA, '03. Distributivo'],
         'FICHAS_TECNICAS' => [self::FASE_PREPARATORIA, '04. Fichas'],
         'CERTIFICADO_NO_CATALOGADO' => [self::FASE_PREPARATORIA, '05. Certificado de no catalogado'],
         'VALIDACION_FIRMAS_ELECTRONICAS' => [self::FASE_PREPARATORIA, '06. Validación de Firmas'],
@@ -104,7 +105,7 @@ class ServicioExpedientePublicacion
 
     /** Orden en que se muestran los documentos del proceso (modal de la unidad, Documentos y descarga del expediente). */
     public const ORDEN_TIPOS = [
-        'INFORME_NECESIDAD', 'ESPECIFICACIONES_TECNICAS', 'DISTRIBUTIVO', 'FICHAS_TECNICAS', 'CERTIFICADO_NO_CATALOGADO',
+        'INFORME_NECESIDAD', 'ESPECIFICACIONES_TECNICAS', 'DISTRIBUTIVO', 'DISTRIBUTIVO_LEGALIZADO', 'FICHAS_TECNICAS', 'CERTIFICADO_NO_CATALOGADO',
         'VALIDACION_FIRMAS_ELECTRONICAS', 'AUTORIZACION_REQUERIMIENTO', 'MEMORANDO_SOLICITUD_PUBLICACION',
     ];
 
