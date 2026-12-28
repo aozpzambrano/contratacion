@@ -55,6 +55,14 @@ class Proceso extends Model
         return $this->belongsTo(TipoProceso::class, 'tipo_proceso_id');
     }
 
+    /** Infima cuantia: mismo flujo que Abastecimiento Centralizado, pero el analista de Compras hace el estudio de mercado (sin comision). */
+    public const TIPO_INFIMA_CUANTIA = 'INFIMA_CUANTIA';
+
+    public function esInfimaCuantia(): bool
+    {
+        return $this->tipoProceso?->codigo === self::TIPO_INFIMA_CUANTIA;
+    }
+
     public function ronda(): BelongsTo
     {
         return $this->belongsTo(Ronda::class, 'ronda_id');

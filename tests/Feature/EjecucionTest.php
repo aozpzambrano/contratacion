@@ -406,7 +406,7 @@ class EjecucionTest extends TestCase
         $p = $this->proceso->fresh();
 
         // documento fijo de Compras cargado: el expediente completo lo incluye tambien para el administrador
-        $fijo = DocumentoFijo::where('codigo', 'REGLAMENTO_INTERNO')->firstOrFail();
+        $fijo = \App\Models\DocumentoFijo::where('tipo_proceso_id', \App\Models\TipoProceso::where('codigo', 'ABASTECIMIENTO_CENTRALIZADO')->value('id'))->where('codigo', 'REGLAMENTO_INTERNO')->firstOrFail();
         $temporal = 'temporal/'.Str::uuid().'.tmp';
         Storage::disk(ServicioDocumento::DISCO)->put($temporal, "%PDF-1.4\nreglamento");
         app(ServicioDocumentoFijo::class)->reemplazar($fijo, $temporal, 'Reglamento_Interno.pdf', User::factory()->conRoles('ADMIN')->create());

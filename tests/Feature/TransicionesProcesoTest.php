@@ -60,7 +60,9 @@ class TransicionesProcesoTest extends TestCase
     {
         $unidad = User::factory()->conRoles('UNIDAD_REQUIRENTE')->create();
         $p = $this->procesoListoParaEnviar($unidad);
-        $this->assertSame(0, DB::table('transiciones_proceso')->whereNotNull('tipo_proceso_id')->count(), 'las transiciones existentes aplican a todos los tipos');
+        // solo Infima Cuantia (entrega 29b) define transiciones propias; las demas aplican a todos los tipos
+        $this->assertSame(0, DB::table('transiciones_proceso')->whereNotNull('tipo_proceso_id')
+            ->where('tipo_proceso_id', '<>', DB::table('tipos_proceso')->where('codigo', 'INFIMA_CUANTIA')->value('id'))->count(), 'las transiciones existentes aplican a todos los tipos');
 
         $tipoB = DB::table('tipos_proceso')->insertGetId(['codigo' => 'TIPO_PRUEBA_B', 'nombre' => 'Tipo de prueba B', 'prefijo' => 'PB']);
         $permiso = DB::table('permisos')->where('codigo', 'procesos.enviar_a_revision')->value('id');

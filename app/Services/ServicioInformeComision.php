@@ -38,6 +38,28 @@ class ServicioInformeComision
         ],
     ];
 
+    /** Infima cuantia: el analista remite el estudio de mercado con su memorando de remision (en devolucion y en seleccion). */
+    public const DOCUMENTOS_INFIMA = [
+        self::DEVOLUCION => [
+            'memorando' => ['MEMORANDO_REMISION_INFORME', 'Memorando de remisión de informe'],
+            'informe' => ['INFORME_RECOMENDACION_DEVOLUCION', 'Estudio de mercado (informe de devolución de expediente)'],
+            'firmas' => ['VALIDACION_FIRMAS_INFORME', 'Validación de firmas'],
+        ],
+        self::SELECCION => [
+            'memorando' => ['MEMORANDO_REMISION_INFORME', 'Memorando de remisión de informe'],
+            'informe' => ['ESTUDIO_MERCADO_SELECCION', 'Estudio de mercado (informe de selección de proveedor)'],
+            'firmas' => ['VALIDACION_FIRMAS_INFORME', 'Validación de firmas'],
+        ],
+    ];
+
+    /** @return array<string, array{0: string, 1: string}> documentos del informe segun el tipo de proceso */
+    public function documentosDe(Proceso $proceso, string $tipoInforme): array
+    {
+        $tabla = $proceso->esInfimaCuantia() ? self::DOCUMENTOS_INFIMA : self::DOCUMENTOS;
+
+        return $tabla[$tipoInforme] ?? [];
+    }
+
     public const TRANSICIONES = [
         self::DEVOLUCION => 'remitir_informe_devolucion',
         self::SELECCION => 'remitir_informe_seleccion',
@@ -50,6 +72,15 @@ class ServicioInformeComision
 
     public function puedeRemitir(Proceso $proceso, User $usuario): bool
     {
+        // Infima cuantia: lo remite el analista de Compras asignado, desde «En estudio de mercado»
+        if ($proceso->esInfimaCuantia()) {
+            return $usuario->activo
+                && $proceso->estadoProceso?->codigo === 'ESTUDIO_MERCADO'
+                && $usuario->tienePermiso('procesos.remitir_estudio_mercado')
+                && $usuario->tienePermiso('documentos.registrar_legalizado')
+                && $this->procesos->estaAsignado($proceso, $usuario);
+        }
+
         return $usuario->activo
             && $proceso->estadoProceso?->codigo === 'EN_COMISION'
             && $usuario->tienePermiso('procesos.remitir_informe')
@@ -72,7 +103,7 @@ class ServicioInformeComision
             if (! $this->puedeRemitir($proceso, $usuario)) {
                 throw new DomainException('No puede remitir el informe en este momento.');
             }
-            $definicion = self::DOCUMENTOS[$tipoInforme] ?? throw new DomainException('Seleccione el tipo de informe.');
+            $definicion = $this->documentosDe($proceso, $tipoInforme) ?: throw new DomainException('Seleccione el tipo de informe.');
             foreach ($definicion as $campo => [$codigo, $etiqueta]) {
                 if (empty($archivos[$campo][0])) {
                     throw new DomainException("Cargue el documento: {$etiqueta} (PDF).");
@@ -134,7 +165,7 @@ class ServicioInformeComision
                     $gana = (int) $oferta->id === $ofertaGanadoraId;
                     DB::select('select aplicar_transicion_oferta(?, ?, ?, ?)', [
                         $oferta->id, $gana ? 'seleccionar_ganadora' : 'no_seleccionada', $usuario->id,
-                        $gana ? 'Oferta seleccionada según el informe de la Comisión Técnica' : null,
+                        $gana ? ($proceso->esInfimaCuantia() ? 'Oferta seleccionada según el estudio de mercado' : 'Oferta seleccionada según el informe de la Comisión Técnica') : null,
                     ]);
                 }
 

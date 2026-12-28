@@ -109,7 +109,7 @@ class PublicacionTest extends TestCase
 
     private function cargarFijo(string $codigo, string $contenido, string $nombre, ?User $usuario = null): DocumentoFijo
     {
-        $fijo = DocumentoFijo::where('codigo', $codigo)->firstOrFail();
+        $fijo = \App\Models\DocumentoFijo::where('tipo_proceso_id', \App\Models\TipoProceso::where('codigo', 'ABASTECIMIENTO_CENTRALIZADO')->value('id'))->where('codigo', $codigo)->firstOrFail();
         $temporal = 'temporal/'.Str::uuid().'.tmp';
         Storage::disk(ServicioDocumento::DISCO)->put($temporal, $contenido);
         app(ServicioDocumentoFijo::class)->reemplazar($fijo, $temporal, $nombre, $usuario ?? $this->admin);
@@ -152,7 +152,7 @@ class PublicacionTest extends TestCase
 
     public function test_el_administrador_reemplaza_un_fijo_y_la_version_anterior_queda_de_respaldo(): void
     {
-        $fijo = DocumentoFijo::where('codigo', 'REGLAMENTO_INTERNO')->firstOrFail();
+        $fijo = \App\Models\DocumentoFijo::where('tipo_proceso_id', \App\Models\TipoProceso::where('codigo', 'ABASTECIMIENTO_CENTRALIZADO')->value('id'))->where('codigo', 'REGLAMENTO_INTERNO')->firstOrFail();
         $this->assertNull($fijo->archivo_id);
 
         $v1 = $this->cargarFijo('REGLAMENTO_INTERNO', "%PDF-1.4\nuno", 'Reglamento_v1.pdf');
@@ -183,7 +183,7 @@ class PublicacionTest extends TestCase
             } catch (DomainException $e) {
                 $this->assertStringContainsString($mensaje, $e->getMessage(), $nombre);
             }
-            $this->assertNull(DocumentoFijo::where('codigo', $codigo)->value('archivo_id'), $nombre);
+            $this->assertNull(\App\Models\DocumentoFijo::where('tipo_proceso_id', \App\Models\TipoProceso::where('codigo', 'ABASTECIMIENTO_CENTRALIZADO')->value('id'))->where('codigo', $codigo)->value('archivo_id'), $nombre);
         }
         $this->assertSame([], Storage::disk(ServicioDocumento::DISCO)->allFiles('temporal'), 'no quedan temporales');
 

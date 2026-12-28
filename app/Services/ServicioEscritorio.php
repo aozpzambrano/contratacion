@@ -55,7 +55,7 @@ class ServicioEscritorio
         'Revisión' => ['EN_REVISION', 'EN_CORRECCION'],
         'Legalización' => ['PARA_LEGALIZAR', 'LEGALIZADO', 'PARA_REPUBLICAR', 'PARA_REAPERTURA'],
         'Publicación' => ['PARA_REVISION', 'PARA_PUBLICAR', 'PUBLICADO'],
-        'Comisión' => ['EN_DESIGNACION_COMISION', 'EN_COMISION'],
+        'Comisión' => ['EN_DESIGNACION_COMISION', 'EN_COMISION', 'ESTUDIO_MERCADO'],
         'Certificaciones' => ['PARA_CERTIFICACIONES', 'APROBADO'],
         'Orden de compra' => ['GENERACION_EXPEDIENTE', 'GENERACION_ORDEN_COMPRA'],
         'Ejecución' => ['ASIGNACION_ADMINISTRADOR', 'ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE'],
@@ -241,13 +241,14 @@ class ServicioEscritorio
         'por_revision' => ['Por revisión', ['EN_REVISION']],
         'para_publicar' => ['Para publicación', ['PARA_PUBLICAR']],
         'publicados' => ['Publicados', ['PUBLICADO']],
-        'en_comision' => ['En comisión', ['EN_DESIGNACION_COMISION', 'EN_COMISION']],
+        'en_comision' => ['En comisión', ['EN_DESIGNACION_COMISION', 'EN_COMISION', 'ESTUDIO_MERCADO']],
         'por_corregir' => ['Por corregir', ['EN_CORRECCION', 'PARA_REVISION']],
         'para_legalizar' => ['Para legalizar o re-publicar', ['PARA_LEGALIZAR', 'PARA_REPUBLICAR', 'PARA_REAPERTURA']],
         'para_certificaciones' => ['Para certificaciones', ['PARA_CERTIFICACIONES']],
         'publicados_ofertas' => ['Publicados (ofertas y decisión)', ['PUBLICADO']],
         'en_designacion' => ['En designación de comisión', ['EN_DESIGNACION_COMISION']],
         'comision_tecnica' => ['En comisión técnica', ['EN_COMISION']],
+        'estudio_mercado' => ['En estudio de mercado', ['ESTUDIO_MERCADO']],
         'generacion_expediente' => ['Generación del expediente', ['GENERACION_EXPEDIENTE']],
         'por_suscribir' => ['Por suscribir y legalizar', ['GENERACION_ORDEN_COMPRA']],
         'por_designar' => ['Por designar administrador', ['ASIGNACION_ADMINISTRADOR']],
@@ -262,7 +263,7 @@ class ServicioEscritorio
     /** Tarjetas por rol, en el orden en que se muestran. */
     public const TARJETAS_POR_ROL = [
         'COMPRAS_ANALISTA' => [
-            'actuar' => ['por_revision', 'para_publicar', 'publicados_ofertas', 'en_designacion', 'aprobados', 'generacion_expediente', 'cierre_soce'],
+            'actuar' => ['por_revision', 'para_publicar', 'publicados_ofertas', 'en_designacion', 'estudio_mercado', 'aprobados', 'generacion_expediente', 'cierre_soce'],
             'seguimiento' => ['comision_tecnica'],
         ],
         'CONTRACTUAL' => [

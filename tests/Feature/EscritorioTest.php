@@ -197,7 +197,8 @@ class EscritorioTest extends TestCase
         $this->enEstado('F', 'TERMINADO');
         $this->enEstado('G', 'INICIO');
 
-        $embudo = array_values(app(ServicioEscritorio::class)->embudo($this->jefe));
+        // los tipos activos sin procesos (p. ej. Infima Cuantia) aparecen con ceros: aqui solo importa el que tiene procesos
+        $embudo = array_values(array_filter(app(ServicioEscritorio::class)->embudo($this->jefe), fn ($tipo) => $tipo['total'] > 0));
 
         $this->assertCount(1, $embudo);
         $this->assertSame('Abastecimiento Centralizado', $embudo[0]['nombre']);

@@ -26,7 +26,7 @@ class ServicioTablero
     public const COLUMNAS = [
         'contratacion' => ['En contratación', 'Proceso de contratación en curso', '#64748b', [
             'EN_REVISION', 'EN_CORRECCION', 'PARA_LEGALIZAR', 'LEGALIZADO', 'PARA_REVISION', 'PARA_PUBLICAR', 'PUBLICADO',
-            'EN_DESIGNACION_COMISION', 'EN_COMISION', 'APROBADO', 'GENERACION_EXPEDIENTE',
+            'EN_DESIGNACION_COMISION', 'EN_COMISION', 'ESTUDIO_MERCADO', 'APROBADO', 'GENERACION_EXPEDIENTE',
         ]],
         'certificacion' => ['Certificación', 'En certificación', '#2563eb', ['PARA_CERTIFICACIONES']],
         'devuelto' => ['Devuelto', 'Sin ofertas: devuelto a la Unidad Requirente', '#f97316', ['PARA_REAPERTURA', 'PARA_REPUBLICAR', 'CIERRE']],

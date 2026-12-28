@@ -243,7 +243,7 @@ class ServicioProceso
     public const GRUPOS_CARGA = [
         'En revisión' => ['EN_REVISION', 'EN_CORRECCION'],
         'Para publicar' => ['PARA_REVISION', 'PARA_PUBLICAR'],
-        'Comisión' => ['EN_DESIGNACION_COMISION', 'EN_COMISION'],
+        'Comisión' => ['EN_DESIGNACION_COMISION', 'EN_COMISION', 'ESTUDIO_MERCADO'],
     ];
 
     /** Texto de ayuda: que estados entran en cada grupo. */

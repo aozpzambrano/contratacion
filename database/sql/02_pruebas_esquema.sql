@@ -336,7 +336,7 @@ BEGIN
         VALUES (v_p,2,'NC-1798194964001-2026-00002',now(),now()+interval '1 day') RETURNING id INTO v_pub2;
     PERFORM pg_temp.falla(format('INSERT INTO publicaciones (proceso_id,secuencia,codigo_nc,fecha_publicacion,fecha_limite) VALUES (%s,3,%L,%L,%L)',
         v_p,'NC-3','2026-01-01','2026-01-02'),'publicaciones solicitadas');
-    PERFORM pg_temp.verifica((SELECT count(*) FROM documentos_fijos)=4 AND (SELECT count(*) FROM documentos_fijos WHERE es_plantilla)=1,
+    PERFORM pg_temp.verifica((SELECT count(*) FROM documentos_fijos WHERE tipo_proceso_id=v_tp)=4 AND (SELECT count(*) FROM documentos_fijos WHERE tipo_proceso_id=v_tp AND es_plantilla)=1,
         'cuatro documentos fijos de Abastecimiento Centralizado, uno es plantilla');
     INSERT INTO ofertas (proceso_id,publicacion_id,proveedor_id,estado_oferta_id,creado_por)
         VALUES (v_p,v_pub2,v_prov[2],v_est_oferta,u_ca) RETURNING id INTO v_tmp; v_of[2] := v_tmp;
@@ -706,8 +706,8 @@ BEGIN
     SELECT permiso_id INTO v_perm FROM transiciones_proceso WHERE codigo='enviar_a_revision';
     SELECT id INTO v_ronda FROM rondas_contratacion WHERE nombre='Ronda de pruebas';
 
-    PERFORM pg_temp.verifica((SELECT count(*) FROM transiciones_proceso WHERE tipo_proceso_id IS NOT NULL)=0,
-        'las transiciones existentes aplican a todos los tipos (tipo_proceso_id NULL)');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM transiciones_proceso t JOIN tipos_proceso tp ON tp.id=t.tipo_proceso_id WHERE tp.codigo<>'INFIMA_CUANTIA')=0,
+        'las transiciones existentes aplican a todos los tipos (tipo_proceso_id NULL), salvo las de infima cuantia');
 
     -- generica (todos los tipos), especifica del tipo B con el mismo codigo y otra solo del tipo B
     INSERT INTO transiciones_proceso (estado_origen_id,estado_destino_id,codigo,nombre,permiso_id) VALUES (v_ini,v_rev,'zz_prueba','Prueba generica',v_perm);
@@ -755,6 +755,72 @@ BEGIN
     PERFORM pg_temp.verifica((SELECT count(*) FROM solicitud_ronda_procesos WHERE proceso_id=v_p)=1,
         'memorando de datos: el proceso en INICIO se incluye sin PDF');
 END $datos$;
+
+-- Infima cuantia: tipo IC, codigo propio y estudio de mercado del analista en lugar de la comision
+DO $ic$
+DECLARE
+    u_ur bigint; u_ca bigint; v_ic bigint; v_p bigint; v_pub bigint; v_prov bigint; v_of bigint; v_d bigint; v_cod text;
+    v_ronda bigint; v_mac bigint; v_pre bigint; v_ini bigint; v_rol bigint; v_n int;
+BEGIN
+    SELECT id INTO u_ur FROM users WHERE email='ur@t.ec';
+    SELECT id INTO u_ca FROM users WHERE email='ca@t.ec';
+    SELECT id INTO v_ic FROM tipos_proceso WHERE codigo='INFIMA_CUANTIA';
+    SELECT id INTO v_ronda FROM rondas_contratacion WHERE nombre='Ronda de pruebas';
+    SELECT id INTO v_mac FROM estados_macro WHERE codigo='PREPARATORIA';
+    SELECT id INTO v_pre FROM estados_macro WHERE codigo='PRECONTRACTUAL';
+    SELECT id INTO v_ini FROM estados_proceso WHERE codigo='INICIO';
+    SELECT id INTO v_rol FROM roles WHERE codigo='COMPRAS_ANALISTA';
+    PERFORM pg_temp.verifica(v_ic IS NOT NULL AND (SELECT prefijo FROM tipos_proceso WHERE id=v_ic)='IC','existe el tipo de proceso Infima Cuantia (prefijo IC)');
+
+    INSERT INTO procesos (tipo_proceso_id,objeto_contratacion,estado_macro_id,estado_proceso_id,creado_por,ronda_id)
+        VALUES (v_ic,'Proceso de infima cuantia',v_mac,v_ini,u_ur,v_ronda) RETURNING id INTO v_p;
+    PERFORM set_config('app.transicion_en_curso','procesos',true);
+    UPDATE procesos SET estado_macro_id=v_pre, estado_proceso_id=(SELECT id FROM estados_proceso WHERE codigo='PARA_PUBLICAR') WHERE id=v_p;
+    PERFORM set_config('app.transicion_en_curso','',true);
+    INSERT INTO asignaciones_proceso (proceso_id,user_id,rol_id,fase_id,asignado_por)
+        VALUES (v_p,u_ca,v_rol,(SELECT id FROM fases WHERE codigo='PRECONTRACTUAL'),u_ca);
+    v_cod := asignar_codigo_proceso(v_p,u_ca);
+    PERFORM pg_temp.verifica(v_cod = 'IC-AILEP-' || to_char(now() AT TIME ZONE 'America/Guayaquil','YYYY') || '-001',
+        'el codigo de infima cuantia usa su propio prefijo y contador (IC-AILEP-AAAA-001)');
+
+    -- publicacion con una oferta y el proceso en estudio de mercado
+    INSERT INTO publicaciones (proceso_id,secuencia,codigo_nc,fecha_publicacion,fecha_limite)
+        VALUES (v_p,1,'NC-1798194964001-2026-09001',now(),now()+interval '2 days') RETURNING id INTO v_pub;
+    INSERT INTO proveedores (razon_social) VALUES ('Proveedor IC') RETURNING id INTO v_prov;
+    INSERT INTO ofertas (proceso_id,publicacion_id,proveedor_id,estado_oferta_id,creado_por)
+        VALUES (v_p,v_pub,v_prov,(SELECT id FROM estados_oferta WHERE codigo='RECIBIDA'),u_ca) RETURNING id INTO v_of;
+    PERFORM set_config('app.transicion_en_curso','procesos',true);
+    UPDATE procesos SET estado_proceso_id=(SELECT id FROM estados_proceso WHERE codigo='ESTUDIO_MERCADO') WHERE id=v_p;
+    PERFORM set_config('app.transicion_en_curso','',true);
+
+    -- solo el analista asignado (permiso propio) remite el estudio; sin documentos no avanza
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_informe_seleccion',u_ur),'no tiene el permiso');
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_informe_seleccion',u_ca),'Estudio de mercado');
+    -- memorando de remision, estudio y validacion de firmas: sin alguno no avanza
+    v_d := pg_temp.cargar_documento(v_p,'ESTUDIO_MERCADO_SELECCION',u_ca);
+    PERFORM aplicar_transicion_documento(v_d,'registrar_sin_revision',u_ca);
+    PERFORM aplicar_transicion_documento(v_d,'registrar_legalizado',u_ca);
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_informe_seleccion',u_ca),'Memorando de remision de informe');
+    v_d := pg_temp.cargar_documento(v_p,'MEMORANDO_REMISION_INFORME',u_ca);
+    PERFORM aplicar_transicion_documento(v_d,'registrar_sin_revision',u_ca);
+    PERFORM aplicar_transicion_documento(v_d,'registrar_legalizado',u_ca);
+    PERFORM pg_temp.falla(format('SELECT aplicar_transicion_proceso(%s,%L,%s)',v_p,'remitir_informe_seleccion',u_ca),'Validacion de firmas');
+    v_d := pg_temp.cargar_documento(v_p,'VALIDACION_FIRMAS_INFORME',u_ca);
+    PERFORM aplicar_transicion_documento(v_d,'registrar_sin_revision',u_ca);
+    PERFORM aplicar_transicion_documento(v_d,'registrar_legalizado',u_ca);
+    -- el analista elige la oferta ganadora (ofertas.seleccionar)
+    PERFORM aplicar_transicion_oferta(v_of,'seleccionar_ganadora',u_ca);
+    PERFORM aplicar_transicion_proceso(v_p,'remitir_informe_seleccion',u_ca);
+    PERFORM pg_temp.verifica((SELECT ep.codigo FROM procesos p JOIN estados_proceso ep ON ep.id=p.estado_proceso_id WHERE p.id=v_p)='PARA_CERTIFICACIONES',
+        'el estudio de mercado pasa el proceso a Para certificaciones (como el informe de la comision)');
+
+    -- el tipo no usa la comision: sus transiciones propias reemplazan a las genericas con el mismo codigo
+    PERFORM pg_temp.verifica((SELECT count(*) FROM transiciones_proceso t WHERE t.tipo_proceso_id=v_ic)=3,
+        'infima cuantia define 3 transiciones propias');
+    SELECT count(*) INTO v_n FROM transicion_proceso_requisitos r JOIN transiciones_proceso t ON t.id=r.transicion_id
+     WHERE t.tipo_proceso_id=v_ic AND t.codigo='solicitar_designacion_comision';
+    PERFORM pg_temp.verifica(v_n=2,'remitir a estudio de mercado exige Necesidad finalizada y Acta de proformas (sin memorandos de comision)');
+END $ic$;
 
 -- Consulta de todas las vistas (falla si alguna esta mal definida)
 DO $$

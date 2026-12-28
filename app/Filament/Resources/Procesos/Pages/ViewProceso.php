@@ -95,7 +95,10 @@ class ViewProceso extends ViewRecord
                 if (app(ServicioRemisionOfertas::class)->puedeSolicitarDesignacion($proceso, $usuario)) {
                     $descargada = app(ServicioActaProformas::class)->descargadaEnCiclo($proceso);
                     if ($descargada) {
-                        $acciones[] = $this->accionSolicitarDesignacion($proceso, $usuario);
+                        // infima cuantia: no hay comision, pasa directo a estudio de mercado
+                        $acciones[] = $proceso->esInfimaCuantia()
+                            ? $this->accionRemitirEstudioMercado($proceso, $usuario)
+                            : $this->accionSolicitarDesignacion($proceso, $usuario);
                     }
                     $acciones[] = $this->accionDescargarActaProformas($proceso, $usuario, $descargada);
                 }
@@ -699,6 +702,25 @@ class ViewProceso extends ViewRecord
             ->required();
     }
 
+    /** Infima cuantia: el analista registra el Acta de Recepcion de Proformas legalizada y remite el proceso a estudio de mercado. */
+    private function accionRemitirEstudioMercado(Proceso $proceso, User $usuario): Action
+    {
+        return Action::make('transicion_remitir_estudio_mercado')
+            ->label('Remitir a estudio de mercado')
+            ->icon('heroicon-o-paper-airplane')
+            ->modalHeading('Remitir a estudio de mercado')
+            ->modalDescription('Cargue el Acta de Constancia de Recepción de Proformas legalizada. En ínfima cuantía no hay comisión: el estudio de mercado lo registra el analista asignado.')
+            ->modalSubmitActionLabel('Remitir')
+            ->schema([
+                $this->campoPdf('acta_proformas', 'Acta de Constancia de Recepción de Proformas (PDF legalizado)'),
+            ])
+            ->action(function (array $data) use ($proceso, $usuario) {
+                $acta = [$this->rutaSubida($data['acta_proformas']), $this->rutaSubida($data['nombre_acta_proformas'] ?? $data['acta_proformas'])];
+
+                $this->ejecutar(fn () => app(ServicioRemisionOfertas::class)->remitirAEstudioMercado($proceso, $usuario, $acta), 'Proceso remitido a estudio de mercado');
+            });
+    }
+
     /** Paso 1 del analista: registra solo el Memorando de solicitud de la designacion de la comision (pasa a "En designacion de comision"). */
     private function accionSolicitarDesignacion(Proceso $proceso, User $usuario): Action
     {
@@ -1202,30 +1224,36 @@ class ViewProceso extends ViewRecord
 
     /** La Comision Tecnica remite su informe: devolucion de expediente o seleccion de proveedor (un PDF por documento). */
     private function accionRemitirInforme(Proceso $proceso, User $usuario): Action
-    {
+    {        $infima = $proceso->esInfimaCuantia();
+
         $esSeleccion = fn (Get $get): bool => $get('tipo_informe') === ServicioInformeComision::SELECCION;
         $esDevolucion = fn (Get $get): bool => $get('tipo_informe') === ServicioInformeComision::DEVOLUCION;
         $hayTipo = fn (Get $get): bool => in_array($get('tipo_informe'), [ServicioInformeComision::DEVOLUCION, ServicioInformeComision::SELECCION], true);
 
         return Action::make('remitir_informe')
-            ->label('Remitir Informe')
+            ->label($infima ? 'Remitir Estudio de Mercado' : 'Remitir Informe')
             ->icon('heroicon-o-paper-airplane')
-            ->modalHeading('Remitir Informe')
-            ->modalDescription('Seleccione el tipo de informe y cargue un PDF por cada documento.')
-            ->modalSubmitActionLabel('Remitir Informe')
+            ->modalHeading($infima ? 'Remitir Estudio de Mercado' : 'Remitir Informe')
+            ->modalDescription($infima
+                ? 'Seleccione el resultado del estudio de mercado y cargue un PDF por cada documento.'
+                : 'Seleccione el tipo de informe y cargue un PDF por cada documento.')
+            ->modalSubmitActionLabel($infima ? 'Remitir Estudio de Mercado' : 'Remitir Informe')
             ->schema([
                 Select::make('tipo_informe')
                     ->label('Tipo de Documento')
-                    ->options([
+                    ->options($infima ? [
+                        ServicioInformeComision::DEVOLUCION => 'Estudio de Mercado: devolución de expediente',
+                        ServicioInformeComision::SELECCION => 'Estudio de Mercado: selección de proveedor',
+                    ] : [
                         ServicioInformeComision::DEVOLUCION => 'Informe de Recomendación de Devolución de Expediente',
                         ServicioInformeComision::SELECCION => 'Informe de Recomendación de Selección de Proveedor',
                     ])
                     ->live()
                     ->required(),
                 $this->campoPdf('memorando', 'Memorando de remisión de informe (PDF)')->visible($hayTipo),
-                $this->campoPdf('informe_devolucion', 'Informe de Recomendación de Devolución de Expediente (PDF)')
+                $this->campoPdf('informe_devolucion', $infima ? 'Estudio de Mercado: informe de devolución de expediente (PDF)' : 'Informe de Recomendación de Devolución de Expediente (PDF)')
                     ->visible(fn (Get $get) => $get('tipo_informe') === ServicioInformeComision::DEVOLUCION),
-                $this->campoPdf('informe_seleccion', 'Informe de Recomendación de Selección de Proveedor (PDF)')->visible($esSeleccion),
+                $this->campoPdf('informe_seleccion', $infima ? 'Estudio de Mercado: informe de selección de proveedor (PDF)' : 'Informe de Recomendación de Selección de Proveedor (PDF)')->visible($esSeleccion),
                 Select::make('oferta_ganadora_id')
                     ->label('Oferta seleccionada')
                     ->helperText('Se elige una sola oferta. Una vez remitido el informe no podrá cambiarse.')
@@ -1255,13 +1283,15 @@ class ViewProceso extends ViewRecord
                     ->visible($hayTipo),
                 Textarea::make('razon_devolucion')
                     ->label('Razón de la devolución del expediente')
-                    ->helperText('Detalle por qué la Comisión Técnica recomienda devolver el expediente, además de la documentación cargada.')
+                    ->helperText($infima
+                        ? 'Detalle por qué el estudio de mercado recomienda devolver el expediente, además de la documentación cargada.'
+                        : 'Detalle por qué la Comisión Técnica recomienda devolver el expediente, además de la documentación cargada.')
                     ->rows(4)
                     ->maxLength(2000)
                     ->visible($esDevolucion)
                     ->required($esDevolucion),
             ])
-            ->action(function (array $data) use ($proceso, $usuario) {
+            ->action(function (array $data) use ($proceso, $usuario, $infima) {
                 $archivo = fn (string $campo): array => [$this->rutaSubida($data[$campo] ?? null), $this->rutaSubida($data['nombre_'.$campo] ?? ($data[$campo] ?? null))];
                 $tipo = $data['tipo_informe'];
                 $archivos = ['memorando' => $archivo('memorando')];
@@ -1277,7 +1307,7 @@ class ViewProceso extends ViewRecord
                     $otros[] = [(string) $ruta, (string) ($nombresOtros[$ruta] ?? basename((string) $ruta))];
                 }
 
-                $this->ejecutar(fn () => app(ServicioInformeComision::class)->remitir($proceso, $usuario, $tipo, $archivos, $otros, isset($data['oferta_ganadora_id']) ? (int) $data['oferta_ganadora_id'] : null, $data['razon_devolucion'] ?? null), 'Informe remitido');
+                $this->ejecutar(fn () => app(ServicioInformeComision::class)->remitir($proceso, $usuario, $tipo, $archivos, $otros, isset($data['oferta_ganadora_id']) ? (int) $data['oferta_ganadora_id'] : null, $data['razon_devolucion'] ?? null), $infima ? 'Estudio de mercado remitido' : 'Informe remitido');
             });
     }
 

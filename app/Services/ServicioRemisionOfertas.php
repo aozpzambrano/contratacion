@@ -120,6 +120,7 @@ class ServicioRemisionOfertas
     public function puedeVerAviso(Proceso $proceso, User $usuario): bool
     {
         return $proceso->estadoProceso?->codigo === 'PUBLICADO'
+            && ! $proceso->esInfimaCuantia()
             && ($usuario->tieneRol('COMPRAS_JEFE') || $usuario->tieneRol('COMPRAS_ANALISTA'))
             && $this->ofertas->ofertasRegistradas($proceso)
             && $this->ofertas->puedeRemitir($proceso);
@@ -135,6 +136,9 @@ class ServicioRemisionOfertas
         $temporales = [$memoSolicitud[0] ?? ''];
 
         try {
+            if ($proceso->esInfimaCuantia()) {
+                throw new DomainException('En ínfima cuantía no hay comisión: remita el proceso a estudio de mercado.');
+            }
             if (! $this->puedeSolicitarDesignacion($proceso, $usuario)) {
                 throw new DomainException('No puede solicitar la designación de la comisión en este momento.');
             }
@@ -156,6 +160,50 @@ class ServicioRemisionOfertas
                     'valores_nuevos' => json_encode(['documentos' => [self::TIPO_MEMO_SOLICITUD]]),
                 ]);
 
+                $this->procesos->aplicarTransicion($proceso, $transicion, $usuario);
+            });
+        } catch (QueryException $e) {
+            $this->limpiar($temporales);
+            throw new DomainException($this->mensajeDeBase($e), 0, $e);
+        } catch (Throwable $e) {
+            $this->limpiar($temporales);
+            throw $e;
+        }
+    }
+
+    /**
+     * Infima cuantia (sin comision): el analista asignado registra el Acta de Constancia de Recepcion de Proformas legalizada
+     * y el proceso pasa a «En estudio de mercado» (Publicado -> En estudio de mercado). La Necesidad finalizada ya esta cargada.
+     *
+     * @param  array{0?: string, 1?: string}  $acta  [ruta temporal, nombre original]
+     */
+    public function remitirAEstudioMercado(Proceso $proceso, User $usuario, array $acta): void
+    {
+        $temporales = [$acta[0] ?? ''];
+
+        try {
+            if (! $proceso->esInfimaCuantia() || ! $this->puedeSolicitarDesignacion($proceso, $usuario)) {
+                throw new DomainException('No puede remitir el proceso a estudio de mercado en este momento.');
+            }
+            if (empty($acta[0])) {
+                throw new DomainException('Cargue el Acta de Constancia de Recepción de Proformas (PDF legalizado).');
+            }
+
+            $transicion = $this->transicion($proceso, $usuario, self::TRANSICION_SOLICITUD);
+            $tipoActa = $this->tipo(self::TIPO_ACTA_PROFORMAS);
+
+            DB::transaction(function () use ($proceso, $usuario, $transicion, $tipoActa, $acta) {
+                $this->documentos->registrarLegalizadoDirecto($proceso, $tipoActa, null, $acta[0], $acta[1] ?? basename($acta[0]), $usuario, 'registrar_legalizado');
+
+                DB::table('auditoria')->insert([
+                    'user_id' => $usuario->id,
+                    'evento' => 'proceso.remitido_estudio_mercado',
+                    'entidad' => 'procesos',
+                    'entidad_id' => $proceso->id,
+                    'valores_nuevos' => json_encode(['documentos' => [self::TIPO_ACTA_PROFORMAS]]),
+                ]);
+
+                // La BD comprueba la decision del flujo y que la Necesidad finalizada y el acta esten legalizadas.
                 $this->procesos->aplicarTransicion($proceso, $transicion, $usuario);
             });
         } catch (QueryException $e) {
