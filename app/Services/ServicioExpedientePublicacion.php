@@ -238,7 +238,7 @@ class ServicioExpedientePublicacion
         // los documentos fijos son solo para Compras (sin usuario se listan todos): van en la raiz de la Fase Preparatoria
         $fijos = $usuario === null || $completo || $this->fijos->puedeVer($proceso, $usuario) ? $this->fijos->disponibles($proceso) : collect();
         foreach ($fijos as $fijo) {
-            $items->push($this->opcion("fijo_{$fijo->id}", $fijo->nombre.($fijo->es_plantilla ? ' (se completa con los datos del proceso)' : ''), self::FASE_PREPARATORIA, null, 'FIJO'));
+            $items->push($this->opcion("fijo_{$fijo->id}", $fijo->nombre, self::FASE_PREPARATORIA, null, 'FIJO'));
         }
 
         // reporte de entregas (con la visita in situ de cada establecimiento): va con la orden de distribucion y las entregas

@@ -36,7 +36,7 @@ class CambiarClave extends Page
             ->components([
                 TextInput::make('clave')
                     ->label('Nueva clave')
-                    ->password()->revealable()
+                    ->password()->revealable()->trim(false)
                     ->required()
                     ->minLength(8)
                     ->confirmed()
@@ -47,7 +47,7 @@ class CambiarClave extends Page
                     }),
                 TextInput::make('clave_confirmation')
                     ->label('Confirmar nueva clave')
-                    ->password()->revealable()
+                    ->password()->revealable()->trim(false)
                     ->required(),
             ])
             ->statePath('data');

@@ -24,9 +24,13 @@ use App\Policies\EstablecimientoPolicy;
 use App\Policies\ProveedorPolicy;
 use App\Policies\TipoDocumentoPolicy;
 use App\Policies\UserPolicy;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Support\Facades\FilamentTimezone;
 use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
@@ -41,6 +45,27 @@ class AppServiceProvider extends ServiceProvider
     {
         // Todas las tablas con paginacion completa: «Se muestran X de N», selector «por página» y numeros de pagina.
         Table::configureUsing(fn (Table $table) => $table->paginationMode(PaginationMode::Default)->paginated([10, 25, 50, 100]));
+
+        // Los textos escritos en formularios se guardan sin espacios, tabulaciones ni saltos de linea al inicio o al final
+        // (Filament no aplica el TrimStrings de Laravel). La clave es la excepcion: ->trim(false) en sus campos.
+        TextInput::configureUsing(fn (TextInput $campo) => $campo->trim());
+        Textarea::configureUsing(fn (Textarea $campo) => $campo->trim());
+
+        // Red de seguridad para todo lo que se guarda por modelos (servicios, importaciones, acciones): lo mismo, antes de guardar.
+        Event::listen('eloquent.saving: *', function (string $evento, array $datos): void {
+            $modelo = $datos[0] ?? null;
+            if (! $modelo instanceof Model) {
+                return;
+            }
+            foreach ($modelo->getAttributes() as $campo => $valor) {
+                if (is_string($valor) && ! in_array($campo, ['password', 'remember_token'], true)) {
+                    $limpio = preg_replace('/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $valor);
+                    if ($limpio !== null && $limpio !== $valor) {
+                        $modelo->setAttribute($campo, $limpio);
+                    }
+                }
+            }
+        });
 
         // La BD guarda en UTC (timestamptz); el panel muestra la hora de Ecuador.
         FilamentTimezone::set(config('app.zona_usuario'));

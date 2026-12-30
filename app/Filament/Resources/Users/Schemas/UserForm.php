@@ -44,6 +44,7 @@ class UserForm
                     TextInput::make('password')
                         ->label('Contraseña')
                         ->password()
+                        ->trim(false)
                         ->revealable()
                         ->minLength(8)
                         ->dehydrated(fn (?string $state): bool => filled($state))

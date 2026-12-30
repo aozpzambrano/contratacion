@@ -1008,3 +1008,18 @@ Implementado en la sección 52 (rondas y memorando de solicitud de publicación 
 - **Vista del proceso:** el tipo aparece como etiqueta en la sección Proceso y, junto con la ronda, bajo el título de la página.
 - **Ronda:** la sección del avance se llama «Avance por tipo de procedimiento».
 - **Pruebas:** `tests/Feature/TipoProcedimientoVistasTest.php`.
+
+## Entrega 31d: textos sin espacios en los extremos y ajuste de texto
+- **Textos de formularios:** todos los `TextInput` y `Textarea` usan `trim()` (se configura una sola vez en `AppServiceProvider`). Se limpian espacios, tabulaciones y saltos de línea al inicio y al final, antes de validar (un texto solo con espacios no cumple «obligatorio»); lo que está dentro del texto se respeta. Los campos de clave usan `trim(false)`.
+- **Red de seguridad:** al guardar cualquier modelo se limpian los extremos de sus textos (servicios, acciones, importaciones), excepto `password` y `remember_token`. Las importaciones de usuarios y de establecimientos ya limpiaban sus celdas.
+- **Texto de «Remitir a estudio de mercado»:** sin la frase sobre la comisión.
+- **No cubre:** inserciones directas con `DB::table` (p. ej. la auditoría) y la carga SQL histórica, que ya se genera limpia.
+- **Pruebas:** `tests/Feature/TextosSinEspaciosTest.php`.
+
+## Entrega 31f: documentos fijos de Ínfima Cuantía y texto del expediente
+- **Expediente:** los documentos fijos se listan solo con su nombre (se quitó «(se completa con los datos del proceso)»).
+- **Documentos fijos de Ínfima Cuantía:** el script 29b los creó sin archivo (`archivo_id` NULL = aún no cargado) y un documento fijo sin archivo no se descarga ni va en el expediente. `2026_12_28_31f_documentos_fijos_infima.sql` asigna a cada uno el archivo vigente del documento de igual código de Abastecimiento Centralizado y lo registra como versión 1. Solo toca los que no tienen archivo; es idempotente. Si luego se reemplaza desde «Documentos fijos», se crea una versión nueva y el de Abastecimiento no cambia.
+
+## Entrega 31g: documentos fijos de Ínfima Cuantía (ajuste)
+- Ínfima Cuantía deja de usar el «Anexo Vinculaciones» (queda inactivo: no va en el expediente ni se descarga) y su «Proyecto Orden de Compra» pasa a llamarse «Proyecto de Orden de Compra de Ínfima Cuantía». El archivo de ese documento (formato propio) se carga desde «Documentos fijos» eligiendo Ínfima Cuantía.
+- `2026_12_29_31g_documentos_fijos_infima_ajuste.sql` (idempotente; también en `01`). Abastecimiento Centralizado no cambia.

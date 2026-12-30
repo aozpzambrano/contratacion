@@ -851,6 +851,20 @@ BEGIN
         'solo el Administrador de datos y el del sistema pueden asignar la unidad requirente');
 END $uni$;
 
+-- Entrega 31g: documentos fijos de Infima Cuantia
+DO $fij$
+DECLARE v_ic bigint := (SELECT id FROM tipos_proceso WHERE codigo='INFIMA_CUANTIA');
+        v_ab bigint := (SELECT id FROM tipos_proceso WHERE codigo='ABASTECIMIENTO_CENTRALIZADO');
+BEGIN
+    PERFORM pg_temp.verifica((SELECT count(*) FROM documentos_fijos WHERE tipo_proceso_id=v_ic AND activo)=3
+        AND NOT EXISTS (SELECT 1 FROM documentos_fijos WHERE tipo_proceso_id=v_ic AND activo AND codigo='ANEXO_VINCULACIONES'),
+        'Infima Cuantia no usa el Anexo Vinculaciones');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM documentos_fijos WHERE tipo_proceso_id=v_ab AND activo)=4,
+        'Abastecimiento Centralizado conserva sus 4 documentos fijos');
+    PERFORM pg_temp.verifica((SELECT nombre FROM documentos_fijos WHERE tipo_proceso_id=v_ic AND codigo='PROYECTO_ORDEN_COMPRA')='Proyecto de Orden de Compra de Ínfima Cuantía',
+        'el proyecto de orden de compra de Infima Cuantia tiene nombre propio');
+END $fij$;
+
 -- Consulta de todas las vistas (falla si alguna esta mal definida)
 DO $$
 DECLARE v text;

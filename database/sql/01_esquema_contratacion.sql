@@ -2772,4 +2772,16 @@ SELECT r.id, p.id FROM roles r JOIN permisos p ON p.codigo = 'procesos.asignar_u
    AND NOT EXISTS (SELECT 1 FROM rol_permiso x WHERE x.rol_id = r.id AND x.permiso_id = p.id);
 
 
+-- ---------------------------------------------------------------------
+-- 31g: documentos fijos de Infima Cuantia (sin Anexo Vinculaciones; proyecto de orden de compra propio)
+-- ---------------------------------------------------------------------
+
+UPDATE documentos_fijos SET activo = false, updated_at = now()
+ WHERE tipo_proceso_id = (SELECT id FROM tipos_proceso WHERE codigo = 'INFIMA_CUANTIA')
+   AND codigo = 'ANEXO_VINCULACIONES' AND activo;
+
+UPDATE documentos_fijos SET nombre = 'Proyecto de Orden de Compra de Ínfima Cuantía', updated_at = now()
+ WHERE tipo_proceso_id = (SELECT id FROM tipos_proceso WHERE codigo = 'INFIMA_CUANTIA')
+   AND codigo = 'PROYECTO_ORDEN_COMPRA' AND nombre <> 'Proyecto de Orden de Compra de Ínfima Cuantía';
+
 COMMIT;

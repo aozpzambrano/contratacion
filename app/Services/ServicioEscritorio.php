@@ -62,6 +62,9 @@ class ServicioEscritorio
         'Finalizados' => ['FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'CERRADO_SOCE', 'CIERRE'],
     ];
 
+    /** Etapa que en Ínfima Cuantía se muestra como «Estudio de mercado». */
+    public const ETAPA_COMISION = 'Comisión';
+
     /** Roles que ven el embudo: los que ven todos los procesos. */
     public function veeEmbudo(?User $usuario): bool
     {
@@ -104,14 +107,16 @@ class ServicioEscritorio
         }
 
         $resultado = [];
-        $tipos = DB::table('tipos_proceso')->orderBy('nombre')->get(['id', 'nombre', 'activo']);
+        $tipos = DB::table('tipos_proceso')->orderBy('nombre')->get(['id', 'codigo', 'nombre', 'activo']);
         foreach ($tipos as $t) {
             if (! $t->activo && empty($cuentas[$t->id])) {
                 continue;
             }
             $etapas = [];
             foreach (array_keys(self::ETAPAS) as $titulo) {
-                $etapas[$titulo] = $cuentas[$t->id][$titulo] ?? 0;
+                // en Ínfima Cuantía no hay comisión: esa etapa es el estudio de mercado del analista
+                $etiqueta = $titulo === self::ETAPA_COMISION && $t->codigo === Proceso::TIPO_INFIMA_CUANTIA ? 'Estudio de mercado' : $titulo;
+                $etapas[$etiqueta] = $cuentas[$t->id][$titulo] ?? 0;
             }
             $resultado[$t->id] = ['nombre' => $t->nombre, 'total' => array_sum($etapas), 'etapas' => $etapas];
         }

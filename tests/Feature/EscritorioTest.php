@@ -211,6 +211,22 @@ class EscritorioTest extends TestCase
         $this->assertSame(6, $embudo[0]['total']);
     }
 
+    public function test_en_infima_cuantia_la_etapa_de_comision_se_llama_estudio_de_mercado(): void
+    {
+        $ic = $this->enEstado('IC', 'ESTUDIO_MERCADO');
+        DB::table('procesos')->where('id', $ic->id)
+            ->update(['tipo_proceso_id' => \App\Models\TipoProceso::where('codigo', 'INFIMA_CUANTIA')->value('id')]);
+
+        $embudo = collect(app(ServicioEscritorio::class)->embudo($this->jefe))->firstWhere('nombre', 'Ínfima Cuantía');
+
+        $this->assertSame(1, $embudo['etapas']['Estudio de mercado']);
+        $this->assertArrayNotHasKey('Comisión', $embudo['etapas']);
+        // los demas tipos siguen con Comision
+        $otro = collect(app(ServicioEscritorio::class)->embudo($this->jefe))->firstWhere('nombre', 'Abastecimiento Centralizado');
+        $this->assertArrayHasKey('Comisión', $otro['etapas']);
+        $this->assertArrayNotHasKey('Estudio de mercado', $otro['etapas']);
+    }
+
     public function test_el_embudo_respeta_la_visibilidad_de_cada_rol(): void
     {
         $this->enEstado('A', 'EN_REVISION');

@@ -728,7 +728,7 @@ class ViewProceso extends ViewRecord
             ->label('Remitir a estudio de mercado')
             ->icon('heroicon-o-paper-airplane')
             ->modalHeading('Remitir a estudio de mercado')
-            ->modalDescription('Cargue el Acta de Constancia de Recepción de Proformas legalizada. En ínfima cuantía no hay comisión: el estudio de mercado lo registra el analista asignado.')
+            ->modalDescription('Cargue el Acta de Constancia de Recepción de Proformas legalizada. El estudio de mercado lo registra el analista asignado.')
             ->modalSubmitActionLabel('Remitir')
             ->schema([
                 $this->campoPdf('acta_proformas', 'Acta de Constancia de Recepción de Proformas (PDF legalizado)'),
