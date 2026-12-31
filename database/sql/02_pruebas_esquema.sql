@@ -865,6 +865,38 @@ BEGIN
         'el proyecto de orden de compra de Infima Cuantia tiene nombre propio');
 END $fij$;
 
+-- Entrega 32a: roles de tableros
+DO $rol$
+BEGIN
+    PERFORM pg_temp.verifica((SELECT count(*) FROM roles WHERE codigo IN ('COMPRAS_ESTRATEGICAS','GERENTE_GENERAL'))=2,
+        'existen los roles Compras Estrategicas y Gerente General');
+    PERFORM pg_temp.verifica(EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE r.codigo='COMPRAS_ESTRATEGICAS' AND p.codigo IN ('procesos.ver','rondas.ver')) ,
+        'Compras Estrategicas ve procesos y rondas');
+    PERFORM pg_temp.verifica(NOT EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE r.codigo='COMPRAS_ESTRATEGICAS' AND (p.modulo IN ('usuarios','roles','permisos','catalogos','flujos','parametros','auditoria') OR p.codigo NOT LIKE '%.ver' AND p.codigo NOT LIKE 'reportes.%')),
+        'Compras Estrategicas es de solo lectura');
+    PERFORM pg_temp.verifica(NOT EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id WHERE r.codigo='GERENTE_GENERAL'),
+        'el Gerente General no tiene permisos sobre procesos ni rondas (solo su tablero)');
+END $rol$;
+
+-- Entrega 32b: rol de carga de documentos en procesos asignados
+DO $carga$
+BEGIN
+    PERFORM pg_temp.verifica(EXISTS (SELECT 1 FROM roles WHERE codigo='CARGA_DOCUMENTOS'), 'existe el rol Carga de documentos');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM rol_fase rf JOIN roles r ON r.id=rf.rol_id WHERE r.codigo='CARGA_DOCUMENTOS')=4,
+        'Carga de documentos tiene las cuatro fases');
+    PERFORM pg_temp.verifica(NOT EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE r.codigo='CARGA_DOCUMENTOS' AND (p.codigo LIKE 'rondas.%' OR p.codigo LIKE 'proveedores.%' OR p.codigo LIKE 'establecimientos.%')),
+        'Carga de documentos no tiene permisos de rondas, proveedores ni establecimientos');
+    PERFORM pg_temp.verifica((SELECT count(*) FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE r.codigo='CARGA_DOCUMENTOS' AND p.codigo IN ('documentos.subir','documentos.legalizar_datos','ordenes_compra.editar','publicaciones.editar','ofertas.editar','distribucion.reemplazar'))=6,
+        'Carga de documentos carga documentos y datos como el Administrador de datos');
+    PERFORM pg_temp.verifica(NOT EXISTS (SELECT 1 FROM rol_permiso rp JOIN roles r ON r.id=rp.rol_id JOIN permisos p ON p.id=rp.permiso_id
+        WHERE r.codigo='CARGA_DOCUMENTOS' AND p.modulo IN ('usuarios','roles','permisos','catalogos','flujos','parametros','auditoria')),
+        'Carga de documentos no administra el sistema');
+END $carga$;
+
 -- Consulta de todas las vistas (falla si alguna esta mal definida)
 DO $$
 DECLARE v text;

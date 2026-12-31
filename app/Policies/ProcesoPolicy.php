@@ -22,7 +22,7 @@ class ProcesoPolicy extends PoliticaPorPermiso
     {
         return $this->puede($user, 'editar')
             && $this->esVisible($user, $registro)
-            && ($registro?->esEditable() || $user->tieneRol(Proceso::ROL_CARGA_DATOS));
+            && ($registro?->esEditable() || $user->esCargaDatos());
     }
 
     /** Los procesos no se eliminan: tienen historial. */

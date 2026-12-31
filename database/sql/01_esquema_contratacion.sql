@@ -2784,4 +2784,60 @@ UPDATE documentos_fijos SET nombre = 'Proyecto de Orden de Compra de Ínfima Cua
  WHERE tipo_proceso_id = (SELECT id FROM tipos_proceso WHERE codigo = 'INFIMA_CUANTIA')
    AND codigo = 'PROYECTO_ORDEN_COMPRA' AND nombre <> 'Proyecto de Orden de Compra de Ínfima Cuantía';
 
+-- ---------------------------------------------------------------------
+-- 32a: roles COMPRAS_ESTRATEGICAS y GERENTE_GENERAL (acceso por tablero)
+-- ---------------------------------------------------------------------
+
+INSERT INTO roles (codigo, nombre, descripcion, es_sistema)
+SELECT v.codigo, v.nombre, v.descripcion, false
+  FROM (VALUES
+    ('COMPRAS_ESTRATEGICAS', 'Compras Estratégicas', 'Ve el Tablero Compras Estratégicas, los procesos y las rondas (solo lectura)'),
+    ('GERENTE_GENERAL',      'Gerente General',      'Ve el Tablero Gerente General (solo lectura)')
+  ) AS v(codigo, nombre, descripcion)
+ WHERE NOT EXISTS (SELECT 1 FROM roles r WHERE r.codigo = v.codigo);
+
+INSERT INTO rol_permiso (rol_id, permiso_id)
+SELECT r.id, p.id
+  FROM roles r
+  JOIN permisos p ON (p.codigo LIKE '%.ver' OR p.codigo LIKE 'reportes.%')
+ WHERE r.codigo = 'COMPRAS_ESTRATEGICAS'
+   AND p.modulo NOT IN ('usuarios','roles','permisos','catalogos','flujos','parametros','auditoria')
+   AND NOT EXISTS (SELECT 1 FROM rol_permiso x WHERE x.rol_id = r.id AND x.permiso_id = p.id);
+
+INSERT INTO rol_fase (rol_id, fase_id)
+SELECT r.id, f.id
+  FROM roles r CROSS JOIN fases f
+ WHERE r.codigo = 'COMPRAS_ESTRATEGICAS'
+   AND NOT EXISTS (SELECT 1 FROM rol_fase x WHERE x.rol_id = r.id AND x.fase_id = f.id);
+
+-- ---------------------------------------------------------------------
+-- 32b: rol CARGA_DOCUMENTOS (carga de documentos solo en procesos asignados)
+-- ---------------------------------------------------------------------
+
+INSERT INTO roles (codigo, nombre, descripcion, es_sistema)
+SELECT 'CARGA_DOCUMENTOS', 'Carga de documentos (procesos asignados)',
+       'Carga documentos y datos en los procesos que tiene asignados, como el Administrador de datos pero sin Rondas, Proveedores ni Establecimientos (se suma al rol del analista de forma temporal)', false
+ WHERE NOT EXISTS (SELECT 1 FROM roles WHERE codigo = 'CARGA_DOCUMENTOS');
+
+INSERT INTO rol_permiso (rol_id, permiso_id)
+SELECT r.id, p.id
+  FROM roles r
+  JOIN permisos p ON (p.codigo LIKE '%.ver' OR p.codigo LIKE 'reportes.%' OR p.codigo IN (
+        'procesos.editar',
+        'documentos.subir','documentos.descargar','documentos.corregir','documentos.anular',
+        'documentos.legalizar_datos','documentos.registrar_legalizado','expedientes.descargar',
+        'publicaciones.editar','ofertas.editar','designaciones.registrar','devoluciones.registrar',
+        'distribucion.reemplazar','ordenes_compra.editar'))
+ WHERE r.codigo = 'CARGA_DOCUMENTOS'
+   AND p.modulo NOT IN ('usuarios','roles','permisos','catalogos','flujos','parametros','auditoria','rondas','proveedores','establecimientos')
+   AND p.codigo NOT LIKE 'rondas.%' AND p.codigo NOT LIKE 'proveedores.%' AND p.codigo NOT LIKE 'establecimientos.%'
+   AND NOT EXISTS (SELECT 1 FROM rol_permiso x WHERE x.rol_id = r.id AND x.permiso_id = p.id);
+
+INSERT INTO rol_fase (rol_id, fase_id)
+SELECT r.id, f.id
+  FROM roles r CROSS JOIN fases f
+ WHERE r.codigo = 'CARGA_DOCUMENTOS'
+   AND NOT EXISTS (SELECT 1 FROM rol_fase x WHERE x.rol_id = r.id AND x.fase_id = f.id);
+
+
 COMMIT;

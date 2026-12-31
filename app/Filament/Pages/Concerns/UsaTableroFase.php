@@ -32,7 +32,7 @@ trait UsaTableroFase
 
     public static function canAccess(): bool
     {
-        return app(ServicioTableroFase::class)->puedeVer(auth()->user());
+        return app(ServicioTableroFase::class)->puedeVer(auth()->user(), static::FASE);
     }
 
     public function updated($propiedad): void
@@ -121,6 +121,7 @@ trait UsaTableroFase
             'procesos' => $procesos,
             'cifras' => $servicio->cifras($usuario, static::FASE, $this->filtros()),
             'opciones' => $servicio->opciones($usuario, static::FASE, $this->modo),
+            'puedeAbrir' => $usuario->tienePermiso('procesos.ver'),
         ];
     }
 }

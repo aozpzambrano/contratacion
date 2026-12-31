@@ -50,9 +50,19 @@ class ServicioTablero
     private const RESPONSABLE_ID = "(select a.user_id from asignaciones_proceso a join roles ro on ro.id = a.rol_id
         where a.proceso_id = p.id and a.activo and ro.codigo = 'COMPRAS_ANALISTA' order by a.id desc limit 1)";
 
+    /** Ids de los procesos del tablero: el Gerente General los ve todos; los demas, los que su rol permite ver. */
+    private function procesosVisibles(User $usuario)
+    {
+        $consulta = app(ServicioAccesoTableros::class)->veTodosLosProcesosEnSuTablero($usuario)
+            ? Proceso::query()
+            : Proceso::query()->visiblesPara($usuario);
+
+        return $consulta->select('procesos.id');
+    }
+
     public function puedeVer(?User $usuario): bool
     {
-        return app(ServicioEscritorio::class)->veeEmbudo($usuario);
+        return app(ServicioAccesoTableros::class)->puede($usuario, ServicioAccesoTableros::GERENTE_GENERAL);
     }
 
     /** @return array<string, string> codigo de estado => clave de columna */
@@ -76,7 +86,7 @@ class ServicioTablero
             ->leftJoin('rondas_contratacion as r', 'r.id', '=', 'p.ronda_id')
             ->whereNull('p.deleted_at')
             ->whereIn('e.codigo', array_keys(self::columnaPorEstado()))
-            ->whereIn('p.id', Proceso::query()->visiblesPara($usuario)->select('procesos.id'));
+            ->whereIn('p.id', $this->procesosVisibles($usuario));
     }
 
     /**
@@ -199,7 +209,7 @@ class ServicioTablero
             ->join('procesos as p', 'p.id', '=', 'pi.proceso_id')
             ->join('estados_proceso as e', 'e.id', '=', 'p.estado_proceso_id')
             ->whereNull('p.deleted_at')->where('e.codigo', 'INICIO')
-            ->whereIn('p.id', Proceso::query()->visiblesPara($usuario)->select('procesos.id'))
+            ->whereIn('p.id', $this->procesosVisibles($usuario))
             ->count();
     }
 

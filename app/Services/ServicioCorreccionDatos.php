@@ -67,7 +67,7 @@ class ServicioCorreccionDatos
 
     public function puede(User $usuario): bool
     {
-        return $usuario->activo && $usuario->tieneRol(Proceso::ROL_CARGA_DATOS);
+        return $usuario->activo && $usuario->esCargaDatos();
     }
 
     // ------------------------------------------------------------ hasta donde llego el proceso
@@ -100,6 +100,14 @@ class ServicioCorreccionDatos
 
         return self::MINIMO_POR_TIPO[$tipo->codigo]
             ?? self::MINIMO_POR_ETAPA[$this->etapas[$tipo->etapa_id] ?? ''] ?? 'INICIO';
+    }
+
+    /** El rol de carga de procesos asignados solo corrige los procesos que ve (los asignados); el Administrador de datos ve todos. */
+    private function exigirAlcance(Proceso $proceso, User $usuario): void
+    {
+        if (! app(ServicioDocumento::class)->puedeVerProceso($proceso, $usuario)) {
+            throw new DomainException('No tiene acceso a este proceso.');
+        }
     }
 
     private function exigirEstado(Proceso $proceso, string $estadoMinimo, string $que): void
@@ -152,6 +160,7 @@ class ServicioCorreccionDatos
         if (! $this->puedePublicaciones($usuario)) {
             throw new DomainException('No tiene permiso para registrar o corregir publicaciones.');
         }
+        $this->exigirAlcance($proceso, $usuario);
         $this->exigirEstado($proceso, 'PUBLICADO', 'publicaciones');
 
         $necesidad = trim((string) ($d['necesidad'] ?? ''));
@@ -209,6 +218,7 @@ class ServicioCorreccionDatos
         if (! $this->puedePublicaciones($usuario)) {
             throw new DomainException('No tiene permiso para registrar o corregir publicaciones.');
         }
+        $this->exigirAlcance($proceso, $usuario);
         $this->exigirEstado($proceso, 'PUBLICADO', 'la necesidad de contratación finalizada');
 
         $publicacion = DB::table('publicaciones')->where('id', $publicacionId)->where('proceso_id', $proceso->id)->first()
@@ -257,6 +267,7 @@ class ServicioCorreccionDatos
         if (! $this->puedeOfertas($usuario)) {
             throw new DomainException('No tiene permiso para registrar o corregir ofertas.');
         }
+        $this->exigirAlcance($proceso, $usuario);
         $this->exigirEstado($proceso, 'PUBLICADO', 'ofertas');
 
         $publicacionId = (int) ($d['publicacion_id'] ?? 0);
@@ -358,6 +369,7 @@ class ServicioCorreccionDatos
         if (! $this->puedeDesignaciones($usuario)) {
             throw new DomainException('No tiene permiso para registrar o corregir designaciones.');
         }
+        $this->exigirAlcance($proceso, $usuario);
         $this->exigirEstado($proceso, 'EN_DESIGNACION_COMISION', 'la designación de la comisión');
 
         $tipo = (int) ($d['tipo_designacion_id'] ?? 0);
@@ -415,6 +427,7 @@ class ServicioCorreccionDatos
         if (! $this->puedeOrdenCompra($usuario)) {
             throw new DomainException('No tiene permiso para registrar o corregir la orden de compra.');
         }
+        $this->exigirAlcance($proceso, $usuario);
         $this->exigirEstado($proceso, 'GENERACION_ORDEN_COMPRA', 'la orden de compra');
 
         $oferta = DB::table('ofertas')->where('id', (int) ($d['oferta_id'] ?? 0))->where('proceso_id', $proceso->id)->whereNull('deleted_at')->first()

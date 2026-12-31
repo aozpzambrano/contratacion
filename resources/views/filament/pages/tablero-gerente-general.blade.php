@@ -1,18 +1,18 @@
 <x-filament-panels::page>
-    {{-- Cabecera con cifras y barra de avance --}}
-    <div style="background:linear-gradient(135deg,#1d4ed8,#0ea5e9); color:#fff; border-radius:0.75rem; padding:1.25rem 1.5rem;">
+    {{-- Cabecera con cifras y barra de avance: usa los colores del tema (claro/oscuro); solo las columnas conservan su color --}}
+    <x-filament::section>
         <div style="font-size:1.6rem; font-weight:700;">Seguimiento de adquisiciones</div>
-        <div style="opacity:0.9; font-size:0.9rem;">Corte de datos: {{ $corte }} · Los estados del proceso se agrupan en 4 columnas</div>
+        <div style="opacity:0.7; font-size:0.9rem;">Corte de datos: {{ $corte }} · Los estados del proceso se agrupan en 4 columnas</div>
 
         <div style="display:flex; flex-wrap:wrap; gap:2rem; margin-top:1rem;">
-            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['total'] }}</div><div style="font-size:0.85rem; opacity:0.9;">ítems</div></div>
-            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['comprados'] }}</div><div style="font-size:0.85rem; opacity:0.9;">comprados ({{ $datos['columnas']['comprado']['porcentaje'] }} %)</div></div>
-            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['en_tramite'] }}</div><div style="font-size:0.85rem; opacity:0.9;">en trámite</div></div>
-            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['devueltos'] }}</div><div style="font-size:0.85rem; opacity:0.9;">devueltos ({{ $datos['columnas']['devuelto']['porcentaje'] }} %)</div></div>
-            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['alertas'] }}</div><div style="font-size:0.85rem; opacity:0.9;">con alertas</div></div>
+            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['total'] }}</div><div style="font-size:0.85rem; opacity:0.7;">ítems</div></div>
+            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['comprados'] }}</div><div style="font-size:0.85rem; opacity:0.7;">comprados ({{ $datos['columnas']['comprado']['porcentaje'] }} %)</div></div>
+            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['en_tramite'] }}</div><div style="font-size:0.85rem; opacity:0.7;">en trámite</div></div>
+            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['devueltos'] }}</div><div style="font-size:0.85rem; opacity:0.7;">devueltos ({{ $datos['columnas']['devuelto']['porcentaje'] }} %)</div></div>
+            <div><div style="font-size:1.8rem; font-weight:700;">{{ $datos['alertas'] }}</div><div style="font-size:0.85rem; opacity:0.7;">con alertas</div></div>
         </div>
 
-        <div style="display:flex; height:0.75rem; border-radius:999px; overflow:hidden; background:rgba(255,255,255,0.25); margin-top:1rem;">
+        <div style="display:flex; height:0.75rem; border-radius:999px; overflow:hidden; background:rgba(128,128,128,0.2); margin-top:1rem;">
             @foreach ($datos['columnas'] as $c)
                 @if ($c['total'] > 0)
                     <div title="{{ $c['titulo'] }}: {{ $c['total'] }}" style="width:{{ 100 * $c['total'] / max(1, $datos['total']) }}%; background:{{ $c['color'] }};"></div>
@@ -21,10 +21,10 @@
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:1rem; margin-top:0.5rem; font-size:0.85rem;">
             @foreach ($datos['columnas'] as $c)
-                <span><span style="display:inline-block; width:0.7rem; height:0.7rem; border-radius:2px; background:{{ $c['color'] }}; margin-right:0.3rem; border:1px solid rgba(255,255,255,0.6);"></span>{{ $c['titulo'] }}: {{ $c['total'] }}</span>
+                <span><span style="display:inline-block; width:0.7rem; height:0.7rem; border-radius:2px; background:{{ $c['color'] }}; margin-right:0.3rem;"></span>{{ $c['titulo'] }}: {{ $c['total'] }}</span>
             @endforeach
         </div>
-    </div>
+    </x-filament::section>
 
     {{-- Filtros --}}
     <x-filament::section>

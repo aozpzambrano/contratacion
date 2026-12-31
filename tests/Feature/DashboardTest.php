@@ -678,8 +678,8 @@ class DashboardTest extends TestCase
         $this->conOrden('Finalizado', 'OC-F', '2026-03-11', 'CERRADO_SOCE');
         $s = app(\App\Services\ServicioTableroFase::class);
 
-        $this->assertSame(['orden', 'ejecucion', 'finalizados', 'matriz'], array_keys(\App\Services\ServicioTableroFase::modos('contractual')));
-        $this->assertSame(['orden', 'tramite', 'devueltos'], array_keys(\App\Services\ServicioTableroFase::modos('precontractual')));
+        $this->assertSame(['todos', 'orden', 'ejecucion', 'finalizados', 'matriz'], array_keys(\App\Services\ServicioTableroFase::modos('contractual')));
+        $this->assertSame(['todos', 'orden', 'tramite', 'devueltos'], array_keys(\App\Services\ServicioTableroFase::modos('precontractual')));
         $this->assertSame(2, $s->procesos($this->gerente, 'contractual', ['modo' => 'matriz'])->total());
         $this->assertSame([$e->id], $s->procesos($this->gerente, 'contractual', ['modo' => 'ejecucion'])->pluck('id')->all());
 

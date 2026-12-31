@@ -22,6 +22,7 @@ class ServicioTableroFase
 
     /** modo => [titulo, codigos de estado (null = todos)]. */
     public const MODOS_CONTRACTUAL = [
+        'todos' => ['Todos', null],
         'orden' => ['Con orden de compra', null],
         'ejecucion' => ['En ejecución', ['ADMINISTRACION_CONTRATO', 'PENDIENTE_CIERRE_SOCE']],
         'finalizados' => ['Finalizados', ['CERRADO_SOCE', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO']],
@@ -41,8 +42,9 @@ class ServicioTableroFase
         return $fase === self::CONTRACTUAL && $modo === 'matriz';
     }
 
-    /** Botones del tablero Precontractual: con orden de compra, en tramite y devueltos (estos dos sin orden, como en Compras Estrategicas). */
+    /** Botones del tablero Precontractual: todos, con orden de compra, en tramite y devueltos (estos dos sin orden, como en Compras Estrategicas). */
     public const MODOS_PRECONTRACTUAL = [
+        'todos' => ['Todos', null],
         'orden' => ['Con orden de compra', null],
         'tramite' => ['En trámite', null],
         'devueltos' => ['Devueltos', null],
@@ -53,15 +55,16 @@ class ServicioTableroFase
         return $fase === self::CONTRACTUAL ? self::MODOS_CONTRACTUAL : self::MODOS_PRECONTRACTUAL;
     }
 
-    /** true en el Precontractual cuando se miran los procesos aun sin orden de compra (los arma ServicioGerente). */
+    /** true cuando la lista no exige orden de compra: «Todos» (en ambos tableros) y, en el Precontractual, En trámite y Devueltos (los arma ServicioGerente). */
     public static function sinOrden(string $fase, ?string $modo): bool
     {
-        return $fase === self::PRECONTRACTUAL && in_array($modo, ['tramite', 'devueltos'], true);
+        return in_array($modo, ['todos'], true) || ($fase === self::PRECONTRACTUAL && in_array($modo, ['tramite', 'devueltos'], true));
     }
 
-    public function puedeVer(?User $usuario): bool
+    /** Cada fase tiene sus roles: Precontractual (Jefe de Compras) y Contractual (Jefe de Administradores de Contrato); Consulta y Admin ven ambos. */
+    public function puedeVer(?User $usuario, string $fase = self::CONTRACTUAL): bool
     {
-        return app(ServicioGerente::class)->puedeVer($usuario);
+        return app(ServicioAccesoTableros::class)->puede($usuario, $fase);
     }
 
     public static function modoValido(?string $modo, string $fase = self::CONTRACTUAL): string
@@ -162,6 +165,7 @@ class ServicioTableroFase
             $columnas[] = DB::raw('(select pu.codigo_nc from publicaciones pu where pu.proceso_id = p.id order by pu.ciclo desc, pu.secuencia desc limit 1) as ultima_nc');
             $columnas[] = DB::raw('(select count(*) from ofertas o where o.proceso_id = p.id and o.deleted_at is null) as ofertas');
         } else {
+            $columnas[] = DB::raw('(select count(*) from publicaciones pu where pu.proceso_id = p.id) as publicaciones');
             $columnas[] = 'oc.multas_estado';
             $columnas[] = 'oc.tramite_pago_estado';
             $columnas[] = DB::raw("(select count(*) from entregas en where en.proceso_id = p.id) as plan_entregas");
@@ -211,7 +215,7 @@ class ServicioTableroFase
         $filas = [array_merge(
             ['Objeto de la contratación', 'Código del proceso', 'Ronda', 'Categoría', 'Estado', 'Número de la orden de compra', 'Fecha de la orden de compra', 'Proveedor'],
             $contractual
-                ? ['Administrador de contrato', 'Número de entregas (plan)', 'Porcentajes del plan', 'Entregas realizadas', 'Entregas pendientes', '% de unidades entregadas', 'Multas', 'Trámite de pago', 'Acta entrega recepción final', 'Fecha del acta final']
+                ? ['Publicaciones', 'Administrador de contrato', 'Número de entregas (plan)', 'Porcentajes del plan', 'Entregas realizadas', 'Entregas pendientes', '% de unidades entregadas', 'Multas', 'Trámite de pago', 'Acta entrega recepción final', 'Fecha del acta final']
                 : ['Analista', 'Publicaciones', 'Última NC de publicación', 'Ofertas recibidas'],
             ['CUM/CUDIM', 'Descripción', 'Cantidad', 'Precio unitario', 'Total del ítem', 'Total del proceso'],
         )];
@@ -219,7 +223,7 @@ class ServicioTableroFase
         foreach ($this->decorar($this->consulta($usuario, $fase, $filtros)->get(), $fase) as $p) {
             $cabecera = [$p->objeto, $p->codigo, $p->ronda, Proceso::CATEGORIAS[$p->categoria] ?? '', $p->estado, $p->numero_orden, $p->fecha_orden, $p->proveedor];
             $propios = $contractual
-                ? [$p->administrador, (int) $p->plan_entregas, $p->plan_porcentajes, (int) $p->entregas_realizadas, $p->entregas_pendientes, $p->avance, $p->multas, $p->tramite_pago, $p->acta_final, $p->fecha_acta_final]
+                ? [(int) $p->publicaciones, $p->administrador, (int) $p->plan_entregas, $p->plan_porcentajes, (int) $p->entregas_realizadas, $p->entregas_pendientes, $p->avance, $p->multas, $p->tramite_pago, $p->acta_final, $p->fecha_acta_final]
                 : [$p->analista, (int) $p->publicaciones, $p->ultima_nc, (int) $p->ofertas];
             foreach ($p->items as $i) {
                 $filas[] = array_merge($cabecera, $propios, [$i->cum, $i->descripcion, (float) $i->cantidad, (float) $i->precio, (float) $i->total, (float) $p->total]);

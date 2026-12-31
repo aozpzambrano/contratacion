@@ -89,6 +89,21 @@ class User extends Authenticatable implements FilamentUser
         return $this->roles()->where('roles.codigo', $codigoRol)->where('roles.activo', true)->exists();
     }
 
+    /** Tiene alguno de los roles indicados (activos). */
+    public function tieneAlgunRol(array $codigosRol): bool
+    {
+        return $this->roles()->whereIn('roles.codigo', $codigosRol)->where('roles.activo', true)->exists();
+    }
+
+    /**
+     * Rol de carga de datos: el Administrador de datos (todos los procesos) o la carga de documentos de procesos asignados.
+     * El alcance lo da la visibilidad (Proceso::visiblesPara), no este metodo.
+     */
+    public function esCargaDatos(): bool
+    {
+        return $this->tieneAlgunRol(Proceso::ROLES_CARGA);
+    }
+
     /** Fuerza a recalcular los permisos (tras cambiar roles dentro del mismo request). */
     public function olvidarPermisos(): void
     {

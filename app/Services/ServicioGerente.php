@@ -14,10 +14,10 @@ use Illuminate\Support\Facades\DB;
  */
 class ServicioGerente
 {
-    /** Roles que ven esta vista: los que ven todos los procesos. */
+    /** Tablero Compras Estrategicas: Compras Estrategicas, Consulta y Administrador del sistema. */
     public function puedeVer(?User $usuario): bool
     {
-        return app(ServicioEscritorio::class)->veeEmbudo($usuario);
+        return app(ServicioAccesoTableros::class)->puede($usuario, ServicioAccesoTableros::COMPRAS_ESTRATEGICAS);
     }
 
     /** Procesos con orden de compra, filtrados. Filtros: tipo (id), estado (id), proveedor (id), anio, texto. */
@@ -83,7 +83,8 @@ class ServicioGerente
         $pagina = $this->baseOrden($usuario, $filtros)
             ->select('p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'oc.numero as numero_orden', 'oc.fecha_orden',
                 'pr.razon_social as proveedor', 'oc.administrador_nombre as administrador', 'e.nombre as estado', 't.nombre as tipo',
-                'p.categoria_producto as categoria', 'oc.oferta_id', DB::raw($this->totalSql().' as total'))
+                'p.categoria_producto as categoria', 'oc.oferta_id', DB::raw($this->totalSql().' as total'),
+                DB::raw('(select count(*) from publicaciones pu where pu.proceso_id = p.id) as publicaciones'))
             ->orderByDesc('oc.fecha_orden')->orderByDesc('p.id')
             ->paginate($porPagina);
 
@@ -147,11 +148,12 @@ class ServicioGerente
         }
 
         $filas = [['Objeto de la contratación', 'Código del proceso', 'CUM', 'Número de la orden de compra', 'Fecha de la orden de compra',
-            'Proveedor', 'Administrador de contrato', 'Cantidad', 'Precio unitario', 'Total', 'Estado', 'Categoría']];
+            'Proveedor', 'Administrador de contrato', 'Cantidad', 'Precio unitario', 'Total', 'Estado', 'Categoría', 'Publicaciones']];
 
         $procesos = $this->baseOrden($usuario, $filtros)
             ->select('p.codigo', 'p.objeto_contratacion as objeto', 'oc.numero as numero_orden', 'oc.fecha_orden', 'pr.razon_social as proveedor',
-                'oc.administrador_nombre as administrador', 'e.nombre as estado', 'p.categoria_producto as categoria', 'oc.oferta_id')
+                'oc.administrador_nombre as administrador', 'e.nombre as estado', 'p.categoria_producto as categoria', 'oc.oferta_id',
+                DB::raw('(select count(*) from publicaciones pu where pu.proceso_id = p.id) as publicaciones'))
             ->orderByDesc('oc.fecha_orden')->orderByDesc('p.id')->get();
 
         $items = $this->items($procesos->pluck('oferta_id')->all())->groupBy('oferta_id');
@@ -159,7 +161,7 @@ class ServicioGerente
         foreach ($procesos as $p) {
             foreach ($items[$p->oferta_id] ?? [] as $i) {
                 $filas[] = [$p->objeto, $p->codigo, $i->cum, $p->numero_orden, $p->fecha_orden, $p->proveedor, $p->administrador,
-                    $i->cantidad, number_format((float) $i->precio, 4, '.', ''), number_format((float) $i->total, 2, '.', ''), $p->estado, Proceso::CATEGORIAS[$p->categoria] ?? ''];
+                    $i->cantidad, number_format((float) $i->precio, 4, '.', ''), number_format((float) $i->total, 2, '.', ''), $p->estado, Proceso::CATEGORIAS[$p->categoria] ?? '', (int) $p->publicaciones];
             }
         }
 
@@ -185,6 +187,8 @@ class ServicioGerente
             $consulta->whereIn('codigo', self::ESTADOS_DEVUELTOS);
         } elseif (isset(self::ESTADOS_POR_MODO[$modo])) {
             $consulta->whereIn('codigo', self::ESTADOS_POR_MODO[$modo]);
+        } elseif ($modo === 'todos') {
+            $consulta->where('codigo', '<>', 'INICIO');
         } elseif ($modo === 'tramite') {
             $consulta->whereNotIn('codigo', array_merge(['INICIO'], self::ESTADOS_DEVUELTOS))->where('orden', '<=', $generacionOc);
         } else {
@@ -219,18 +223,18 @@ class ServicioGerente
         'finalizados' => ['CERRADO_SOCE', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO'],
     ];
 
-    /** Modo de la vista: 'orden' (con orden de compra, por defecto), 'ejecucion', 'finalizados' (ambos con orden), 'tramite' (en curso, sin orden) o 'devueltos'. */
+    /** Modo de la vista: 'todos' (todos los procesos menos Inicio, con o sin orden), 'orden' (con orden de compra, por defecto), 'ejecucion', 'finalizados' (ambos con orden), 'tramite' (en curso, sin orden) o 'devueltos'. */
     public function modo(array $filtros): string
     {
         $modo = $filtros['modo'] ?? 'orden';
 
-        return in_array($modo, ['tramite', 'devueltos', 'ejecucion', 'finalizados'], true) ? $modo : 'orden';
+        return in_array($modo, ['todos', 'tramite', 'devueltos', 'ejecucion', 'finalizados'], true) ? $modo : 'orden';
     }
 
-    /** true en los modos que no tienen orden de compra: 'tramite' y 'devueltos'. */
+    /** true en los modos que se arman como lista de procesos (sin exigir orden de compra): 'todos', 'tramite' y 'devueltos'. */
     private function enTramite(array $filtros): bool
     {
-        return in_array($this->modo($filtros), ['tramite', 'devueltos'], true);
+        return in_array($this->modo($filtros), ['todos', 'tramite', 'devueltos'], true);
     }
 
     private function esDevueltos(array $filtros): bool
@@ -247,21 +251,30 @@ class ServicioGerente
 
     /**
      * Procesos sin orden de compra. 'tramite': en curso (ni Inicio, ni finales, ni devueltos); 'devueltos': Para reapertura,
-     * Para republicar y Cierre. Filtros: tipo, categoria, ronda, estado, texto.
+     * Para republicar y Cierre; 'todos': todos los que ya salieron de Inicio, con o sin orden de compra.
+     * Filtros: tipo, categoria, ronda, estado, texto.
      */
     private function baseTramite(User $usuario, array $filtros): Builder
     {
         $consulta = DB::table('procesos as p')
             ->join('estados_proceso as e', 'e.id', '=', 'p.estado_proceso_id')
             ->join('tipos_proceso as t', 't.id', '=', 'p.tipo_proceso_id')
+            ->leftJoin('rondas_contratacion as r', 'r.id', '=', 'p.ronda_id')
             ->whereNull('p.deleted_at')
-            ->when(
-                $this->esDevueltos($filtros),
-                fn ($q) => $q->whereIn('e.codigo', self::ESTADOS_DEVUELTOS),
-                fn ($q) => $q->whereNotIn('e.codigo', array_merge(['INICIO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'PENDIENTE_CIERRE_SOCE', 'CERRADO_SOCE'], self::ESTADOS_DEVUELTOS))
-            )
-            ->whereNotExists(fn ($s) => $s->select(DB::raw(1))->from('ordenes_compra as oc')->whereColumn('oc.proceso_id', 'p.id'))
             ->whereIn('p.id', Proceso::query()->visiblesPara($usuario)->select('procesos.id'));
+
+        if ($this->modo($filtros) === 'todos') {
+            // Todos los procesos que ya salieron de la Unidad Requirente, con o sin orden de compra
+            $consulta->where('e.codigo', '<>', 'INICIO');
+        } else {
+            $consulta
+                ->when(
+                    $this->esDevueltos($filtros),
+                    fn ($q) => $q->whereIn('e.codigo', self::ESTADOS_DEVUELTOS),
+                    fn ($q) => $q->whereNotIn('e.codigo', array_merge(['INICIO', 'FINALIZADO_ACTA_DEFINITIVA', 'TERMINADO', 'PENDIENTE_CIERRE_SOCE', 'CERRADO_SOCE'], self::ESTADOS_DEVUELTOS))
+                )
+                ->whereNotExists(fn ($s) => $s->select(DB::raw(1))->from('ordenes_compra as oc')->whereColumn('oc.proceso_id', 'p.id'));
+        }
 
         if (! empty($filtros['tipo'])) {
             $consulta->where('p.tipo_proceso_id', (int) $filtros['tipo']);
@@ -277,7 +290,8 @@ class ServicioGerente
         }
         if (! empty(trim((string) ($filtros['texto'] ?? '')))) {
             $texto = '%'.trim($filtros['texto']).'%';
-            $consulta->where(fn ($q) => $q->where('p.objeto_contratacion', 'ilike', $texto)->orWhere('p.codigo', 'ilike', $texto));
+            $consulta->where(fn ($q) => $q->where('p.objeto_contratacion', 'ilike', $texto)->orWhere('p.codigo', 'ilike', $texto)
+                ->orWhereExists(fn ($s) => $s->select(DB::raw(1))->from('ordenes_compra as oc')->whereColumn('oc.proceso_id', 'p.id')->where('oc.numero', 'ilike', $texto)));
         }
 
         return $consulta;
@@ -286,7 +300,10 @@ class ServicioGerente
     private function columnasTramite(): array
     {
         return [
-            'p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'e.nombre as estado', 't.nombre as tipo', 'p.categoria_producto as categoria',
+            'p.id', 'p.codigo', 'p.objeto_contratacion as objeto', 'e.nombre as estado', 't.nombre as tipo', 'p.categoria_producto as categoria', 'r.nombre as ronda',
+            DB::raw('(select count(*) from publicaciones pu where pu.proceso_id = p.id) as publicaciones'),
+            DB::raw('(select oc.numero from ordenes_compra oc where oc.proceso_id = p.id order by oc.id limit 1) as numero_orden'),
+            DB::raw('(select oc.fecha_orden from ordenes_compra oc where oc.proceso_id = p.id order by oc.id limit 1) as fecha_orden'),
             DB::raw('coalesce((select max(h.created_at) from historial_estados_proceso h where h.proceso_id = p.id), p.created_at) as entrada'),
             DB::raw("(select string_agg(u.name, ', ') from asignaciones_proceso a join roles r on r.id = a.rol_id join users u on u.id = a.user_id
                       where a.proceso_id = p.id and a.activo and r.codigo = 'COMPRAS_ANALISTA') as analista"),
@@ -333,6 +350,7 @@ class ServicioGerente
             $filas[0][] = 'Razón de la devolución';
             $filas[0][] = 'Fecha de la devolución';
         }
+        $filas[0][] = 'Publicaciones';
 
         $procesos = $this->baseTramite($usuario, $filtros)->select($this->columnasTramite())->orderBy('entrada')->orderBy('p.id')->get();
         $items = $this->itemsEnTramite($procesos->pluck('id')->all())->groupBy('proceso_id');
@@ -345,6 +363,7 @@ class ServicioGerente
                     $fila[] = $p->razon_devolucion;
                     $fila[] = $p->fecha_devolucion ? substr((string) $p->fecha_devolucion, 0, 16) : '';
                 }
+                $fila[] = (int) $p->publicaciones;
                 $filas[] = $fila;
             }
         }

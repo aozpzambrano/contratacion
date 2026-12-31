@@ -37,10 +37,20 @@ class Proceso extends Model
     public const CATEGORIAS_LARGO = self::CATEGORIAS;
 
     /** Roles que ven todos los procesos. El resto ve solo los asignados (y la unidad requirente, los que creo). */
-    public const ROLES_VEN_TODOS = ['ADMIN', 'CONSULTA', 'COMPRAS_JEFE', self::ROL_CARGA_DATOS];
+    public const ROLES_VEN_TODOS = ['ADMIN', 'CONSULTA', 'COMPRAS_JEFE', 'COMPRAS_ESTRATEGICAS', self::ROL_CARGA_DATOS];
 
     /** Rol de carga inicial y correccion: edita procesos y carga documentos en cualquier estado, sin pasar por el flujo. */
     public const ROL_CARGA_DATOS = 'CARGA_DATOS';
+
+    /**
+     * Carga de documentos y datos solo en los procesos asignados al usuario (se suma al rol del analista, de forma temporal).
+     * Hace lo mismo que CARGA_DATOS, pero no esta en ROLES_VEN_TODOS (solo ve sus procesos asignados) y no tiene
+     * Rondas, Proveedores ni Establecimientos.
+     */
+    public const ROL_CARGA_ASIGNADOS = 'CARGA_DOCUMENTOS';
+
+    /** Roles que cargan documentos y datos fuera del flujo normal. */
+    public const ROLES_CARGA = [self::ROL_CARGA_DATOS, self::ROL_CARGA_ASIGNADOS];
 
     /** Roles que ven todos los procesos que estan en la fase Contractual (suscripcion, designacion, administracion y cierre). */
     public const ROLES_FASE_CONTRACTUAL = ['CONTRACTUAL', 'JEFE_ADMIN_CONTRATO'];
@@ -163,7 +173,7 @@ class Proceso extends Model
 
     /**
      * Visibilidad:
-     * - Admin, Consulta y Jefe de Compras: todos.
+     * - Admin, Consulta, Jefe de Compras, Compras Estrategicas y Administrador de datos: todos.
      * - Analista de Compras y demas roles: solo donde tienen una asignacion activa.
      * - Unidad requirente: ademas, los que creo.
      */

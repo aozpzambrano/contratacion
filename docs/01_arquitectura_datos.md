@@ -1023,3 +1023,35 @@ Implementado en la sección 52 (rondas y memorando de solicitud de publicación 
 ## Entrega 31g: documentos fijos de Ínfima Cuantía (ajuste)
 - Ínfima Cuantía deja de usar el «Anexo Vinculaciones» (queda inactivo: no va en el expediente ni se descarga) y su «Proyecto Orden de Compra» pasa a llamarse «Proyecto de Orden de Compra de Ínfima Cuantía». El archivo de ese documento (formato propio) se carga desde «Documentos fijos» eligiendo Ínfima Cuantía.
 - `2026_12_29_31g_documentos_fijos_infima_ajuste.sql` (idempotente; también en `01`). Abastecimiento Centralizado no cambia.
+
+## Entrega 32a: acceso por tablero, roles nuevos, botón «Todos», publicaciones y enlace al proceso
+- **Quién ve cada tablero** (`ServicioAccesoTableros`; ya no depende de «ver todos los procesos»):
+
+| Rol | Precontractual | Contractual | Compras Estratégicas | Gerente General |
+|---|---|---|---|---|
+| Administrador del sistema, Consulta | sí | sí | sí | sí |
+| Compras - Jefe | sí | no | no | no |
+| Jefe de Administradores de Contrato | no | sí | no | no |
+| Compras Estratégicas (nuevo) | no | no | sí | no |
+| Gerente General (nuevo) | no | no | no | sí |
+| Administrador de datos y demás roles | no | no | no | no |
+
+- **Roles nuevos** (`2026_12_30_32a_roles_tableros.sql`, también en `01`; idempotente): `COMPRAS_ESTRATEGICAS` (permisos de solo lectura como Consulta: ve Procesos y Rondas; entra en `Proceso::ROLES_VEN_TODOS`) y `GERENTE_GENERAL` (sin permisos sobre procesos ni rondas; en su tablero ve todos los ítems).
+- **Botón «Todos»** (primero en Precontractual, Contractual y Compras Estratégicas): todos los procesos visibles para el usuario salvo los que siguen en Inicio, con o sin orden de compra. El botón por defecto sigue siendo «Con orden de compra».
+- **Publicaciones:** cada proceso muestra su número de publicaciones (también en las exportaciones, como última columna o en las propias del Precontractual/Contractual).
+- **Enlace «Ver proceso completo»:** abre la ficha del proceso para quien tiene `procesos.ver`. No cambia ningún permiso: la ficha sigue exigiendo `procesos.ver` y la visibilidad del proceso. El Tablero Gerente General no lleva enlace.
+- **Alcance de la visibilidad:** el Jefe de Administradores de Contrato sigue viendo, en «Todos», los procesos que ya puede ver (fase contractual y los asignados); el Jefe de Compras, Consulta, Compras Estratégicas y Administrador del sistema ven todos.
+- **Pruebas:** `tests/Feature/TablerosAccesoTest.php`; SQL en `02` (bloque «Entrega 32a»).
+
+## Entrega 32b: rol «Carga de documentos (procesos asignados)»
+- Rol `CARGA_DOCUMENTOS` (`2026_12_30_32b_carga_documentos_asignados.sql`, también en `01`; idempotente). Se **suma** al rol del analista (un usuario puede tener varios roles) y se quita cuando ya no se necesita.
+- Hace lo mismo que el Administrador de datos (`CARGA_DATOS`): sube, versiona, legaliza y anula documentos en cualquier estado del proceso, y registra/corrige publicaciones, ofertas, designaciones, devoluciones, orden de compra y distributivo.
+- **Alcance:** solo los procesos que el usuario tiene asignados (no está en `Proceso::ROLES_VEN_TODOS`; la visibilidad la sigue dando `Proceso::visiblesPara`).
+- **Sin** Rondas (ni memorandos), Proveedores, Establecimientos, administración del sistema ni «Asignar unidad requirente».
+- En el código, «es rol de carga» pasa a ser `User::esCargaDatos()` (cualquiera de `Proceso::ROLES_CARGA`); el módulo de Rondas sigue usando solo `CARGA_DATOS`.
+- Pruebas: `tests/Feature/CargaDocumentosAsignadosTest.php`.
+
+### Ajuste 32b: carga de varios documentos y distributivo (Excel) para los roles de carga
+- En «Subir documento», los roles `CARGA_DATOS` y `CARGA_DOCUMENTOS` seleccionan o arrastran **varios archivos a la vez** (hasta 50) cuando el tipo admite varios documentos por proceso; se crea un documento por archivo y, si alguno falla, se informa cuál y por qué (los demás se guardan). Con un solo archivo se mantiene el título opcional.
+- El tipo **Distributivo (Excel)** vuelve a ofrecerse a esos roles. No se guarda como documento suelto: cada Excel se asocia al ítem por su CUM, se valida todo (si un archivo no cuadra no se guarda ninguno) y se genera la distribución por establecimiento (`ServicioDistribucion::cargarVariosDatos`); el Excel queda como documento legalizado. La acción «Cargar distribución» de cada ítem sigue disponible.
+- Las correcciones de datos y el distributivo comprueban que el proceso sea visible para el usuario: el rol `CARGA_DOCUMENTOS` solo actúa en sus procesos asignados.

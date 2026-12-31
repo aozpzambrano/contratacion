@@ -1,6 +1,7 @@
 <x-filament-panels::page>
     {{-- Selector: con orden de compra / en trámite / devueltos --}}
     <div style="display:flex; flex-wrap:wrap; gap:0.5rem;">
+        <x-filament::button type="button" :color="$modo === 'todos' ? 'primary' : 'gray'" wire:click="cambiarModo('todos')">Todos</x-filament::button>
         <x-filament::button type="button" :color="$modo === 'orden' ? 'primary' : 'gray'" wire:click="cambiarModo('orden')">Con orden de compra</x-filament::button>
         <x-filament::button type="button" :color="$modo === 'tramite' ? 'primary' : 'gray'" wire:click="cambiarModo('tramite')">En trámite</x-filament::button>
         <x-filament::button type="button" :color="$modo === 'devueltos' ? 'primary' : 'gray'" wire:click="cambiarModo('devueltos')">Devueltos</x-filament::button>
@@ -13,9 +14,9 @@
     @else
     {{-- Cifras globales (de los procesos filtrados) --}}
     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:1rem;">
-        @if (in_array($modo, ['tramite', 'devueltos'], true))
+        @if (in_array($modo, ['todos', 'tramite', 'devueltos'], true))
             <x-filament::section>
-                <div style="font-size:0.85rem; opacity:0.7;">{{ $modo === 'devueltos' ? 'Procesos devueltos' : 'Procesos en trámite' }}</div>
+                <div style="font-size:0.85rem; opacity:0.7;">{{ ['todos' => 'Todos los procesos', 'devueltos' => 'Procesos devueltos'][$modo] ?? 'Procesos en trámite' }}</div>
                 <div style="font-size:1.5rem; font-weight:600;">{{ $cifras['procesos'] }}</div>
             </x-filament::section>
             <x-filament::section>
@@ -84,7 +85,7 @@
                     @foreach ($opciones['estados'] as $id => $nombre) <option value="{{ $id }}">{{ $nombre }}</option> @endforeach
                 </x-filament::input.select>
             </x-filament::input.wrapper>
-            @if (! in_array($modo, ['tramite', 'devueltos'], true))
+            @if (! in_array($modo, ['todos', 'tramite', 'devueltos'], true))
             <x-filament::input.wrapper>
                 <x-filament::input.select wire:model.live="proveedor">
                     <option value="">Todos los proveedores</option>
@@ -110,12 +111,22 @@
         <x-filament::section wire:key="proceso-{{ $modo }}-{{ $p->id }}">
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:0.5rem 1.5rem; font-size:0.9rem;">
                 <div style="grid-column:1 / -1;"><strong>Objeto de la contratación:</strong> {{ $p->objeto }}</div>
-                @if (in_array($modo, ['tramite', 'devueltos'], true))
+                @if (in_array($modo, ['todos', 'tramite', 'devueltos'], true))
                     <div><strong>Código del proceso:</strong> {{ $p->codigo ?? 'Sin código' }}</div>
                     <div><strong>Estado:</strong> {{ $p->estado }}</div>
                     <div><strong>Días en el estado:</strong> {{ $p->dias }}</div>
                     <div><strong>Analista:</strong> {{ $p->analista ?? 'Sin analista' }}</div>
-                    @if ($modo === 'devueltos')
+                    <div><strong>Publicaciones:</strong> {{ $p->publicaciones }}</div>
+                    @if ($modo === 'todos')
+                        <div><strong>Ronda:</strong> {{ $p->ronda ?? '—' }} · {{ $p->categoria === 'BES' ? 'Dispositivos' : 'Medicamentos' }}</div>
+                        @if ($p->numero_orden)
+                            <div><strong>Orden de compra:</strong> {{ $p->numero_orden }} del {{ \Carbon\Carbon::parse($p->fecha_orden)->format('d/m/Y') }}</div>
+                        @endif
+                        @if (filled($p->razon_devolucion))
+                            <div style="grid-column:1 / -1;"><strong>Última devolución:</strong> {{ $p->fecha_devolucion ? \Carbon\Carbon::parse($p->fecha_devolucion)->format('d/m/Y').' · ' : '' }}{{ $p->razon_devolucion }}</div>
+                        @endif
+                        <div><strong>Proveedor seleccionado:</strong> {{ $p->proveedor ?? 'Aún no seleccionado' }}</div>
+                    @elseif ($modo === 'devueltos')
                         @if ($p->fecha_devolucion)
                             <div><strong>Fecha de la devolución:</strong> {{ \Carbon\Carbon::parse($p->fecha_devolucion)->format('d/m/Y H:i') }}</div>
                         @endif
@@ -133,9 +144,15 @@
                     <div><strong>Número de la orden de compra:</strong> {{ $p->numero_orden }}</div>
                     <div><strong>Fecha de la orden de compra:</strong> {{ \Carbon\Carbon::parse($p->fecha_orden)->format('d/m/Y') }}</div>
                     <div><strong>Proveedor:</strong> {{ $p->proveedor }}</div>
+                    <div><strong>Publicaciones:</strong> {{ $p->publicaciones }}</div>
                     <div><strong>Administrador de contrato:</strong> {{ $p->administrador ?? 'Aún no designado' }}</div>
                     <div><strong>Estado:</strong> {{ $p->estado }}</div>
                     <div><strong>Total:</strong> $ {{ number_format((float) $p->total, 2) }}</div>
+                @endif
+                @if ($puedeAbrir)
+                    <div style="grid-column:1 / -1; text-align:right;">
+                        <x-filament::link :href="\App\Filament\Resources\Procesos\ProcesoResource::getUrl('view', ['record' => $p->id])" icon="heroicon-m-arrow-top-right-on-square" size="sm">Ver proceso completo</x-filament::link>
+                    </div>
                 @endif
             </div>
 
@@ -143,7 +160,7 @@
                 <thead>
                     <tr style="text-align:left; opacity:0.7;">
                         <th>CUM/CUDIM</th><th>Descripción</th><th style="text-align:right;">Cantidad</th>
-                        @if (! in_array($modo, ['tramite', 'devueltos'], true)) <th style="text-align:right;">Precio</th><th style="text-align:right;">Total</th> @endif
+                        @if (! in_array($modo, ['todos', 'tramite', 'devueltos'], true)) <th style="text-align:right;">Precio</th><th style="text-align:right;">Total</th> @endif
                     </tr>
                 </thead>
                 <tbody>
@@ -152,7 +169,7 @@
                             <td style="padding:0.15rem 0.5rem 0.15rem 0;">{{ $i->cum }}</td>
                             <td style="padding-right:0.5rem;">{{ \Illuminate\Support\Str::limit($i->descripcion, 80) }}</td>
                             <td style="text-align:right;">{{ number_format((float) $i->cantidad, 0) }}</td>
-                            @if (! in_array($modo, ['tramite', 'devueltos'], true))
+                            @if (! in_array($modo, ['todos', 'tramite', 'devueltos'], true))
                                 <td style="text-align:right;">{{ number_format((float) $i->precio, 4) }}</td>
                                 <td style="text-align:right;">{{ number_format((float) $i->total, 2) }}</td>
                             @endif
@@ -162,7 +179,7 @@
             </table>
         </x-filament::section>
     @empty
-        <x-filament::section><div style="opacity:0.7;">{{ ['tramite' => 'No hay procesos en trámite para los filtros indicados.', 'devueltos' => 'No hay procesos devueltos para los filtros indicados.', 'ejecucion' => 'No hay procesos en ejecución para los filtros indicados.', 'finalizados' => 'No hay procesos finalizados para los filtros indicados.'][$modo] ?? 'No hay procesos con orden de compra para los filtros indicados.' }}</div></x-filament::section>
+        <x-filament::section><div style="opacity:0.7;">{{ ['todos' => 'No hay procesos para los filtros indicados.', 'tramite' => 'No hay procesos en trámite para los filtros indicados.', 'devueltos' => 'No hay procesos devueltos para los filtros indicados.', 'ejecucion' => 'No hay procesos en ejecución para los filtros indicados.', 'finalizados' => 'No hay procesos finalizados para los filtros indicados.'][$modo] ?? 'No hay procesos con orden de compra para los filtros indicados.' }}</div></x-filament::section>
     @endforelse
     @endif
 

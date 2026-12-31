@@ -14,7 +14,17 @@
                 @if ($sinOrden)
                     <div><strong>Días en el estado:</strong> {{ $p->dias }}</div>
                     <div><strong>Analista:</strong> {{ $p->analista ?? 'Sin analista' }}</div>
-                    @if ($modo === 'devueltos')
+                    <div><strong>Publicaciones:</strong> {{ $p->publicaciones }}</div>
+                    @if ($modo === 'todos')
+                        <div><strong>Ronda:</strong> {{ $p->ronda ?? '—' }} · {{ $p->categoria === 'BES' ? 'Dispositivos' : 'Medicamentos' }}</div>
+                        @if ($p->numero_orden)
+                            <div><strong>Orden de compra:</strong> {{ $p->numero_orden }} del {{ \Carbon\Carbon::parse($p->fecha_orden)->format('d/m/Y') }}</div>
+                        @endif
+                        @if (filled($p->razon_devolucion))
+                            <div style="grid-column:1 / -1;"><strong>Última devolución:</strong> {{ $p->fecha_devolucion ? \Carbon\Carbon::parse($p->fecha_devolucion)->format('d/m/Y').' · ' : '' }}{{ $p->razon_devolucion }}</div>
+                        @endif
+                        <div><strong>Proveedor seleccionado:</strong> {{ $p->proveedor ?? 'Aún no seleccionado' }}</div>
+                    @elseif ($modo === 'devueltos')
                         @if ($p->fecha_devolucion)
                             <div><strong>Fecha de la devolución:</strong> {{ \Carbon\Carbon::parse($p->fecha_devolucion)->format('d/m/Y H:i') }}</div>
                         @endif
@@ -41,6 +51,7 @@
                         <div><strong>Última NC de publicación:</strong> {{ $p->ultima_nc ?? '—' }}</div>
                         <div><strong>Ofertas recibidas:</strong> {{ $p->ofertas }}</div>
                     @else
+                        <div><strong>Publicaciones:</strong> {{ $p->publicaciones }}</div>
                         <div><strong>Administrador de contrato:</strong> {{ $p->administrador ?? 'Aún no designado' }}</div>
                         <div><strong>Número de entregas y porcentajes:</strong>
                             @if ($p->plan_entregas > 0) {{ $p->plan_entregas }} ({{ $p->plan_porcentajes }}) @else Aún sin plan de entregas @endif
@@ -57,6 +68,11 @@
                             <div><strong>Acta entrega recepción final:</strong> {{ $p->acta_final }} del {{ \Carbon\Carbon::parse($p->fecha_acta_final)->format('d/m/Y') }}</div>
                         @endif
                     @endif
+                @endif
+                @if ($puedeAbrir)
+                    <div style="grid-column:1 / -1; text-align:right;">
+                        <x-filament::link :href="\App\Filament\Resources\Procesos\ProcesoResource::getUrl('view', ['record' => $p->id])" icon="heroicon-m-arrow-top-right-on-square" size="sm">Ver proceso completo</x-filament::link>
+                    </div>
                 @endif
             </div>
 

@@ -38,7 +38,7 @@ class DistribucionRelationManager extends RelationManager
             return false;
         }
         // el Administrador de datos la ve siempre que el proceso tenga ítems: ahí comprueba qué ítems ya tienen distribución y la carga
-        if (auth()->user()?->tieneRol(\App\Models\Proceso::ROL_CARGA_DATOS)) {
+        if (auth()->user()?->esCargaDatos()) {
             return \Illuminate\Support\Facades\DB::table('proceso_items')->where('proceso_id', $ownerRecord->getKey())->exists();
         }
 
@@ -63,7 +63,7 @@ class DistribucionRelationManager extends RelationManager
                 TextColumn::make('descripcion')->label('Ítem')->wrap()->limit(80),
                 TextColumn::make('cantidad')->label('Cantidad del ítem')->numeric(thousandsSeparator: '.', decimalSeparator: ','),
                 TextColumn::make('estado_distribucion')->label('Distribución')->badge()
-                    ->visible(fn () => auth()->user()?->tieneRol(\App\Models\Proceso::ROL_CARGA_DATOS) ?? false)
+                    ->visible(fn () => auth()->user()?->esCargaDatos() ?? false)
                     ->state(fn (ProcesoItem $record) => $record->distribucion ? 'Registrada' : 'Sin distribución')
                     ->color(fn (string $state) => $state === 'Registrada' ? 'success' : 'warning'),
                 TextColumn::make('distribucion.total_establecimientos')->label('Establecimientos')->placeholder('-')->numeric(thousandsSeparator: '.', decimalSeparator: ','),

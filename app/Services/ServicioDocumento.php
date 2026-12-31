@@ -85,10 +85,10 @@ class ServicioDocumento
         return $this->esAnalistaAsignado($proceso, $usuario);
     }
 
-    /** Rol de carga inicial y correccion de datos (ver Proceso::ROL_CARGA_DATOS). */
+    /** Rol de carga inicial y correccion de datos (ver Proceso::ROLES_CARGA); el alcance lo limita la visibilidad del proceso. */
     private function esCargaDatos(User $usuario): bool
     {
-        return $usuario->tieneRol(Proceso::ROL_CARGA_DATOS);
+        return $usuario->esCargaDatos();
     }
 
     /** El proceso fue devuelto a la unidad despues de legalizado ("Para revision"). */
@@ -260,8 +260,9 @@ class ServicioDocumento
                 ->whereHas('estadoDocumento', fn ($q) => $q->where('grupo', '<>', 'anulado'))->pluck('tipo_documento_id');
             $avance = app(ServicioCorreccionDatos::class);
 
-            // el Distributivo se carga desde la pestaña «Distribución» (genera la distribución por establecimiento)
-            return TipoDocumento::query()->where('activo', true)->where('codigo', '!=', 'DISTRIBUTIVO')
+            // el Distributivo (Excel) se ofrece, pero no se guarda como documento suelto: genera la distribucion por
+            // establecimiento (ver ServicioDistribucion::cargarVariosDatos)
+            return TipoDocumento::query()->where('activo', true)
                 ->where(fn ($q) => $q->where('permite_multiples', true)->orWhereNotIn('id', $cargados))
                 ->orderBy('nombre')->get()
                 ->filter(fn (TipoDocumento $t) => $avance->alcanzado($proceso, $avance->estadoMinimoDelTipo($t)))

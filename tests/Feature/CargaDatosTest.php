@@ -328,8 +328,8 @@ class CargaDatosTest extends TestCase
         $this->assertFalse(\App\Filament\Resources\Procesos\RelationManagers\DistribucionRelationManager::canViewForRecord($p->fresh(), \App\Filament\Resources\Procesos\Pages\ViewProceso::class));
         $this->assertFalse($servicio->puedeCargarDatos($this->analista));
 
-        // el Distributivo ya no se ofrece como documento suelto al Administrador de datos
-        $this->assertFalse(app(ServicioDocumento::class)->tiposDisponibles($p->fresh(), $this->datos)->has((int) TipoDocumento::where('codigo', 'DISTRIBUTIVO')->value('id')));
+        // el Distributivo (Excel) se ofrece en «Subir documento»: no se guarda suelto, genera la distribución (cargarVariosDatos)
+        $this->assertTrue(app(ServicioDocumento::class)->tiposDisponibles($p->fresh(), $this->datos)->has((int) TipoDocumento::where('codigo', 'DISTRIBUTIVO')->value('id')));
 
         // un archivo de otro CUM no se acepta en el ítem
         try {
@@ -483,10 +483,37 @@ class CargaDatosTest extends TestCase
         $this->assertNull($d->fresh()->legalizacionVigente());
     }
 
-    public function test_el_permiso_de_legalizar_datos_es_solo_del_administrador_de_datos(): void
+    public function test_el_permiso_de_legalizar_datos_es_solo_de_los_roles_de_carga(): void
     {
         $roles = DB::table('rol_permiso as rp')->join('roles as r', 'r.id', '=', 'rp.rol_id')->join('permisos as p', 'p.id', '=', 'rp.permiso_id')
-            ->where('p.codigo', 'documentos.legalizar_datos')->pluck('r.codigo')->all();
-        $this->assertSame(['CARGA_DATOS'], $roles);
+            ->where('p.codigo', 'documentos.legalizar_datos')->orderBy('r.codigo')->pluck('r.codigo')->all();
+        $this->assertSame(['CARGA_DATOS', 'CARGA_DOCUMENTOS'], $roles);
+    }
+
+    public function test_carga_varios_distributivos_a_la_vez_asociados_por_cum_y_rechaza_todo_si_uno_falla(): void
+    {
+        $this->establecimientosPrueba();
+        $p = $this->enEstado($this->proceso($this->unidad), 'PUBLICADO', 'PRECONTRACTUAL');
+        $x = $this->itemDelProceso($p, 'CUM-X', 100);
+        $y = $this->itemDelProceso($p, 'CUM-Y', 50);
+        $servicio = app(\App\Services\ServicioDistribucion::class);
+        $encabezado = ['CUM/CUDIM', 'DESCRIPCIÓN', 'MED/DM', 'UNICODIGO', 'ESTABLECIMIENTO', 'CANTIDAD REQUERIDA', 'PARCIAL 1', 'PARCIAL 2'];
+        $excel = fn (string $cum, int $total) => $this->xlsxTemporal([$encabezado, [$cum, 'Item', 'MED', 'T0001', 'EST', $total, $total, 0]], "{$cum}.xlsx");
+
+        // si uno de los archivos no corresponde a ningún ítem no se guarda ninguno
+        try {
+            $servicio->cargarVariosDatos($p->fresh(), [$excel('CUM-X', 100), $excel('CUM-NO-EXISTE', 5)], $this->datos);
+            $this->fail('debió rechazarse');
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('CUM-NO-EXISTE', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('distribuciones')->count());
+
+        $distribuciones = $servicio->cargarVariosDatos($p->fresh(), [$excel('CUM-X', 100), $excel('CUM-Y', 50)], $this->datos);
+        $this->assertCount(2, $distribuciones);
+        $this->assertSame(2, DB::table('distribuciones')->count());
+        $this->assertEqualsCanonicalizing([(int) $x->id, (int) $y->id], DB::table('distribuciones')->pluck('proceso_item_id')->map(fn ($v) => (int) $v)->all());
+        $this->assertSame(2, Documento::where('proceso_id', $p->id)->whereHas('tipoDocumento', fn ($q) => $q->where('codigo', 'DISTRIBUTIVO'))
+            ->whereHas('estadoDocumento', fn ($q) => $q->where('codigo', 'LEGALIZADO'))->count());
     }
 }

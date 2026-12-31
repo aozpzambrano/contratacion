@@ -6,6 +6,7 @@ use App\Filament\Resources\Procesos\Pages\ViewProceso;
 use App\Models\Documento;
 use App\Models\Proceso;
 use App\Models\TipoDocumento;
+use App\Services\ServicioDistribucion;
 use App\Services\ServicioDocumento;
 use App\Services\ServicioDocumentoFijo;
 use App\Services\ServicioExpedientePublicacion;
@@ -24,6 +25,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Support\HtmlString;
 
 class DocumentosRelationManager extends RelationManager
 {
@@ -68,7 +70,7 @@ class DocumentosRelationManager extends RelationManager
                     ->label('Subir documento')
                     ->icon('heroicon-o-arrow-up-tray')
                     // en Inicio los documentos se cargan desde "Enviar a revision"
-                    ->visible(fn () => (auth()->user()->tieneRol(Proceso::ROL_CARGA_DATOS) || $this->getOwnerRecord()->estadoProceso?->codigo !== 'INICIO')
+                    ->visible(fn () => (auth()->user()->esCargaDatos() || $this->getOwnerRecord()->estadoProceso?->codigo !== 'INICIO')
                         && $servicio->tiposDisponibles($this->getOwnerRecord(), auth()->user())->isNotEmpty())
                     ->modalHeading('Subir documento')
                     ->schema([
@@ -81,27 +83,62 @@ class DocumentosRelationManager extends RelationManager
                         TextInput::make('titulo')
                             ->label('Título')
                             ->maxLength(250)
-                            ->helperText('Opcional: si lo deja vacío se usa el nombre del archivo.'),
+                            ->helperText('Opcional: si lo deja vacío se usa el nombre del archivo. Con varios archivos se usa el nombre de cada uno.'),
                         // el selector acepta solo los formatos del tipo elegido
                         $this->campoArchivo()
                             ->disabled(fn (Get $get) => blank($get('tipo_documento_id')))
                             ->label(fn (Get $get) => $this->etiquetaArchivo(TipoDocumento::find($get('tipo_documento_id'))))
-                            ->acceptedFileTypes(fn (Get $get) => TipoDocumento::find($get('tipo_documento_id'))?->mimesPermitidos() ?? []),
+                            ->acceptedFileTypes(fn (Get $get) => TipoDocumento::find($get('tipo_documento_id'))?->mimesPermitidos() ?? [])
+                            // los roles de carga suben varios archivos a la vez cuando el tipo admite varios documentos
+                            ->multiple(fn (Get $get) => $this->admiteVarios($get('tipo_documento_id')))
+                            ->maxFiles(self::MAX_ARCHIVOS_CARGA)
+                            ->helperText(fn (Get $get) => $this->admiteVarios($get('tipo_documento_id'))
+                                ? 'Puede seleccionar o arrastrar hasta '.self::MAX_ARCHIVOS_CARGA.' archivos: se crea un documento por archivo.'
+                                : 'Tamaño máximo según la configuración del sistema (por defecto 20 MB).'),
                         Textarea::make('comentario')->label('Comentario de la versión')->rows(2),
                     ])
                     ->action(function (array $data) use ($servicio) {
-                        $this->ejecutar(function () use ($servicio, $data) {
-                            [$ruta, $nombre] = $this->archivoSubido($data);
-                            $servicio->crearDocumento(
-                                $this->getOwnerRecord(),
-                                TipoDocumento::findOrFail($data['tipo_documento_id']),
-                                $data['titulo'] ?? null,
-                                $ruta,
-                                $nombre,
-                                $data['comentario'] ?? null,
-                                auth()->user(),
-                            );
-                        }, 'Documento cargado');
+                        $tipo = TipoDocumento::findOrFail($data['tipo_documento_id']);
+                        $archivos = $this->archivosSubidos($data);
+                        $usuario = auth()->user();
+
+                        // el Distributivo (Excel) de los roles de carga genera la distribucion: cada archivo se asocia al item por su CUM
+                        if ($tipo->codigo === 'DISTRIBUTIVO' && $usuario->esCargaDatos()) {
+                            try {
+                                app(ServicioDistribucion::class)->cargarVariosDatos($this->getOwnerRecord(), $archivos, $usuario);
+                            } catch (DomainException $e) {
+                                $this->huboError = true;
+                                Notification::make()->title('No se cargó la distribución')
+                                    ->body(new HtmlString(nl2br(e($e->getMessage()))))->danger()->persistent()->send();
+
+                                return;
+                            }
+                            $this->huboError = false;
+                            Notification::make()->title(count($archivos) === 1 ? 'Distribución cargada' : count($archivos).' distribuciones cargadas')->success()->send();
+                            $this->recargarPagina();
+
+                            return;
+                        }
+
+                        $titulo = count($archivos) === 1 ? ($data['titulo'] ?? null) : null;
+                        $cargados = 0;
+                        $fallidos = [];
+                        foreach ($archivos as [$ruta, $nombre]) {
+                            try {
+                                $servicio->crearDocumento($this->getOwnerRecord(), $tipo, $titulo, $ruta, $nombre, $data['comentario'] ?? null, $usuario);
+                                $cargados++;
+                            } catch (DomainException $e) {
+                                $fallidos[] = "{$nombre}: {$e->getMessage()}";
+                            }
+                        }
+
+                        $this->huboError = $cargados === 0;
+                        if ($fallidos !== []) {
+                            Notification::make()->title($cargados > 0 ? "Se cargaron {$cargados} documento(s); no se cargaron los demás" : 'No se pudo completar la acción')
+                                ->body(new HtmlString(nl2br(e(implode("\n", $fallidos)))))->danger()->persistent()->send();
+                        } else {
+                            Notification::make()->title($cargados === 1 ? 'Documento cargado' : "{$cargados} documentos cargados")->success()->send();
+                        }
                         $this->recargarPagina();
                     }),
                 Action::make('generar_expediente_publicacion')
@@ -239,6 +276,33 @@ class DocumentosRelationManager extends RelationManager
     private function etiquetaArchivo(?TipoDocumento $tipo): string
     {
         return $tipo ? "Archivo ({$tipo->formatosLegibles()})" : 'Archivo (seleccione primero el tipo de documento)';
+    }
+
+    /** Maximo de archivos que los roles de carga suben de una vez. */
+    private const MAX_ARCHIVOS_CARGA = 50;
+
+    /** Los roles de carga suben varios archivos a la vez si el tipo admite varios documentos por proceso. */
+    private function admiteVarios(mixed $tipoId): bool
+    {
+        return filled($tipoId) && (auth()->user()?->esCargaDatos() ?? false)
+            && (bool) TipoDocumento::find($tipoId)?->permite_multiples;
+    }
+
+    /** @return array<int, array{0: string, 1: string}> [ruta temporal, nombre original] de cada archivo subido (uno o varios) */
+    private function archivosSubidos(array $data): array
+    {
+        $rutas = array_values(array_filter((array) ($data['archivo'] ?? []), fn ($r) => (string) $r !== ''));
+        $nombres = (array) ($data['nombre_original'] ?? []);
+        $porOrden = array_values($nombres);
+
+        $resultado = [];
+        foreach ($rutas as $i => $valor) {
+            $ruta = is_array($valor) ? (string) array_values($valor)[0] : (string) $valor;
+            $nombre = $nombres[$ruta] ?? $porOrden[$i] ?? basename($ruta);
+            $resultado[] = [$ruta, is_array($nombre) ? (string) array_values($nombre)[0] : (string) $nombre];
+        }
+
+        return $resultado;
     }
 
     /** @return array{0: string, 1: string} ruta temporal y nombre original */

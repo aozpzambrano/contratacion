@@ -98,8 +98,8 @@ class ServicioDistribucion
         $proceso->loadMissing('estadoProceso');
 
         // Administrador de datos: reemplaza el distributivo en cualquier estado
-        if ($usuario->activo && $usuario->tieneRol(Proceso::ROL_CARGA_DATOS) && $usuario->tienePermiso('distribucion.reemplazar')) {
-            return true;
+        if ($usuario->activo && $usuario->esCargaDatos() && $usuario->tienePermiso('distribucion.reemplazar')) {
+            return app(ServicioDocumento::class)->puedeVerProceso($proceso, $usuario);
         }
 
         return $usuario->activo
@@ -112,7 +112,7 @@ class ServicioDistribucion
     /** El Administrador de datos carga el distributivo de un item en cualquier estado del proceso (como la remision, pero sin el flujo). */
     public function puedeCargarDatos(User $usuario): bool
     {
-        return $usuario->activo && $usuario->tieneRol(Proceso::ROL_CARGA_DATOS) && $usuario->tienePermiso('distribucion.reemplazar');
+        return $usuario->activo && $usuario->esCargaDatos() && $usuario->tienePermiso('distribucion.reemplazar');
     }
 
     /**
@@ -123,7 +123,7 @@ class ServicioDistribucion
     {
         $documentos = app(ServicioDocumento::class);
         try {
-            if (! $this->puedeCargarDatos($usuario)) {
+            if (! $this->puedeCargarDatos($usuario) || ! $documentos->puedeVerProceso($proceso, $usuario)) {
                 throw new DomainException('No puede cargar el distributivo de este proceso.');
             }
             if ((int) $item->proceso_id !== (int) $proceso->id) {
@@ -151,6 +151,54 @@ class ServicioDistribucion
             throw new DomainException(trim(strtok(($e->getPrevious() ?? $e)->getMessage(), "\n")), 0, $e);
         } catch (Throwable $e) {
             $this->descartar($ruta, $documentos);
+            throw $e;
+        }
+    }
+
+    /**
+     * Rol de carga: carga de una vez varios Excel de distributivo; cada archivo se asocia al item por su CUM. Se valida todo
+     * antes de guardar (si un archivo no cuadra no se guarda ninguno) y cada Excel queda como documento legalizado del item.
+     *
+     * @param  array<int, array{0: string, 1: string}>  $archivos  [ruta temporal, nombre original]
+     * @return array<int, Distribucion>
+     */
+    public function cargarVariosDatos(Proceso $proceso, array $archivos, User $usuario): array
+    {
+        $documentos = app(ServicioDocumento::class);
+        try {
+            if (! $this->puedeCargarDatos($usuario) || ! $documentos->puedeVerProceso($proceso, $usuario)) {
+                throw new DomainException('No puede cargar el distributivo de este proceso.');
+            }
+            if ($archivos === []) {
+                throw new DomainException('Seleccione al menos un archivo.');
+            }
+            $tipo = TipoDocumento::where('codigo', 'DISTRIBUTIVO')->where('activo', true)->first()
+                ?? throw new DomainException('El tipo de documento "Distributivo" no está disponible.');
+
+            $analisis = $this->analizar($proceso, $archivos, $tipo);
+
+            return DB::transaction(function () use ($proceso, $usuario, $archivos, $analisis, $tipo, $documentos) {
+                $resultado = [];
+                foreach (array_values($archivos) as $i => [$ruta, $nombre]) {
+                    // lo que sube el rol de carga ya nace legalizado
+                    $doc = $documentos->guardarInterno($proceso, $tipo, "Distributivo {$analisis[$i]['cum']}", $ruta, $nombre ?: basename($ruta), null, $usuario);
+                    if ($doc->estadoDocumento?->codigo !== 'LEGALIZADO') {
+                        DB::select('select aplicar_transicion_documento(?, ?, ?, ?)', [$doc->id, 'registrar_sin_revision', $usuario->id, null]);
+                    }
+                    $resultado[] = $this->registrar($proceso, $doc, $analisis[$i], $usuario);
+                }
+
+                return $resultado;
+            });
+        } catch (QueryException $e) {
+            foreach ($archivos as [$ruta]) {
+                $this->descartar($ruta, $documentos);
+            }
+            throw new DomainException(trim(strtok(($e->getPrevious() ?? $e)->getMessage(), "\n")), 0, $e);
+        } catch (Throwable $e) {
+            foreach ($archivos as [$ruta]) {
+                $this->descartar($ruta, $documentos);
+            }
             throw $e;
         }
     }
